@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import InfoCore
+import SwiftUI
+
+struct AgentsCard: View {
+    @ObservedObject var model: Model
+    @Environment(\.look) var look
+    var body: some View {
+        Card {
+            HStack(spacing: look.u * 0.4) {
+                Toggling(title: "Agents", on: Binding(get: { !model.showsHistory }, set: { _ in model.showsHistory = false }))
+                Toggling(title: "History", on: Binding(get: { model.showsHistory }, set: { _ in model.showsHistory = true }))
+                Spacer()
+                if model.showsHistory {
+                    Picker("Tool", selection: $model.harness) { Text("All tools").tag(String?.none); ForEach(Array(Set(model.history.map { Rules.harness($0.harness) })).sorted(), id: \.self) { Text($0).tag(String?.some($0)) } }.labelsHidden().pickerStyle(.menu).fixedSize()
+                    SearchField(prompt: "Search chats", text: $model.search).frame(width: look.u * 13)
+                }
+            }
+            if model.showsHistory { list } else { tree }
+        }
+    }
+    var tree: some View {
+        let rows = model.tree, others = model.elsewhere
+        return ScrollView { LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(rows) { TreeRowView(model: model, row: $0) }
+            if !others.isEmpty { Text("Not open in cmux").font(look.font(0.85, .semibold)).foregroundStyle(look.ink2).padding(.top, look.u * 0.9).padding(.leading, look.u * 1.7).padding(.bottom, look.u * 0.2) }
+            ForEach(others) { chatRow($0).padding(.leading, look.u * 1.2) }
+            if rows.isEmpty, others.isEmpty { Text(!model.loaded ? "Loading" : "No agent was active in this period.").foregroundStyle(look.ink2) }
+        }.padding(.trailing, look.u * 0.6) }
+    }
+    var list: some View {
+        let chats = model.pastShown
+        return ScrollView { LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(chats) { chatRow($0) }
+            if chats.isEmpty { Text(model.history.isEmpty ? "Loading" : "No chats match.").foregroundStyle(look.ink2) }
+        }.padding(.trailing, look.u * 0.6) }
+    }
+    @ViewBuilder func chatRow(_ c: PastChat) -> some View {
+                let open = model.isOpen(c), agent = model.agent(session: c.session)
+                RowButton(chosen: model.choice == .past(c.id) || agent.map { model.choice == .agent($0.id) } == true) { model.select(session: c.session) } content: {
+                    HStack(spacing: look.u * 0.6) {
+                        MarkView(model: agent?.model, harness: c.harness)
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack { Text(model.name(c)).fontWeight(.medium).lineLimit(1); Spacer(minLength: 4); Text(Calendar.current.isDateInToday(c.updated) ? c.updated.formatted(clock) : c.updated.formatted(dayMonth)).foregroundStyle(look.ink2).monospacedDigit().fixedSize() }
+                            Text([Rules.harness(c.harness), c.project, c.messages.map { Rules.plural($0, "message") }, open ? "open in cmux" : nil].compactMap { $0 }.joined(separator: ", ")).font(look.font(0.85)).foregroundStyle(look.ink2).lineLimit(1)
+                        }
+                    }
+                }
+    }
+}
+struct SearchField: View {
+    @Environment(\.look) var look
+    var prompt: String
+    @Binding var text: String
+    var body: some View { TextField(prompt, text: $text).textFieldStyle(.plain).font(look.font(0.88)).padding(.horizontal, look.u * 0.6).padding(.vertical, look.u * 0.25).background(look.hover, in: RoundedRectangle(cornerRadius: look.u * 0.4)).accessibilityIdentifier(prompt) }
+}
+struct RowButton<Content: View>: View {
+    @Environment(\.look) var look
+    var chosen: Bool, action: () -> Void
+    @ViewBuilder var content: Content
+    var body: some View {
+        Button(action: action) {
+            content.padding(.horizontal, look.u * 0.5).padding(.vertical, look.u * 0.45).frame(maxWidth: .infinity, alignment: .leading)
+                .background(chosen ? look.hover : .clear, in: RoundedRectangle(cornerRadius: look.u * 0.5)).overlay(alignment: .leading) { if chosen { Capsule().fill(look.accent).frame(width: 2) } }.contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+struct TreeRowView: View {
+    @ObservedObject var model: Model
+    let row: TreeRow
+    @Environment(\.look) var look
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(0..<row.depth, id: \.self) { _ in Rectangle().fill(look.axis).frame(width: 1).padding(.leading, look.u * 0.75).padding(.trailing, look.u * 0.75) }
+            Group {
+                if case .agent = row.item, row.children > 0 {
+                    Button { if row.open { model.closed.insert(row.id) } else { model.closed.remove(row.id) } } label: { Image(systemName: row.open ? "chevron.down" : "chevron.right").font(look.font(0.7, .semibold)).foregroundStyle(look.ink2).frame(width: look.u * 1.2, height: look.u * 1.4).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(row.open ? "Hide what it started" : "Show what it started")
+                } else { Color.clear.frame(width: look.u * 1.2, height: 1) }
+            }.padding(.top, look.u * 0.4)
+            switch row.item {
+            case let .agent(a): RowButton(chosen: model.choice == .agent(a.id)) { model.select(model.choice == .agent(a.id) ? nil : .agent(a.id)) } content: { AgentRow(model: model, agent: a, fork: row.fork) }
+            case let .sub(s, chat): RowButton(chosen: model.choice == .sub(s.id, chat: chat)) { model.select(.sub(s.id, chat: chat)) } content: {
+                HStack(spacing: look.u * 0.6) { Dot(color: s.running && model.period.isLive ? look.good : nil); Text(s.title.isEmpty ? "Subagent" : s.title).lineLimit(1); Spacer(minLength: 4); Text(!model.period.isLive ? "Subagent" : s.running ? "Subagent, running" : "Subagent, \(s.state)").font(look.font(0.85)).foregroundStyle(look.ink2).fixedSize() }
+            }
+            case let .more(n, chat): Button { if row.open { model.finished.remove(chat) } else { model.finished.insert(chat) } } label: { Text(row.open ? "Hide finished subagents" : "Show \(Rules.plural(n, "finished subagent"))").font(look.font(0.85)).foregroundStyle(look.ink2).underline().padding(look.u * 0.5).contentShape(Rectangle()) }.buttonStyle(.plain)
+            }
+        }
+    }
+}
+struct AgentRow: View {
+    @ObservedObject var model: Model
+    let agent: Agent, fork: Bool
+    @Environment(\.look) var look
+    var body: some View {
+        let git = model.git[agent.folder], branch = git?.branch ?? agent.branch, live = model.period.isLive, busy = live && agent.state != .idle
+        VStack(alignment: .leading, spacing: look.u * 0.3) {
+            HStack(spacing: look.u * 0.6) {
+                Dot(color: !live ? nil : agent.state == .working ? look.good : agent.state == .input ? look.warning : agent.state == .failed ? look.critical : nil)
+                MarkView(model: agent.model, harness: agent.harness)
+                Text(agent.title).font(look.font(busy ? 1.1 : 1, busy ? .semibold : .medium)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                Text(status(live)).foregroundStyle(look.ink2).monospacedDigit().lineLimit(1).fixedSize()
+            }
+            if busy { Text([agent.step, agent.last, "Thinking"].first { !$0.isEmpty }!).lineLimit(1) }
+            HStack(spacing: look.u * 0.5) {
+                Chip { Dot(color: look.color(agent.family), square: true); Text((["Claude", "Codex"].contains(Rules.harness(agent.harness)) ? "" : Rules.harness(agent.harness) + ", ") + Rules.model(agent.model) + (agent.effort.map { ", \($0)" } ?? "")) }.fixedSize()
+                Chip { Text(branch.map { "\(agent.project) on \($0)" } ?? agent.project).truncationMode(.middle); if live, let s = git?.summary, !s.isEmpty { Text(s).fixedSize() } }
+                    .hint(model) { _ in ([agent.folder, "Branch \(branch ?? "unknown")", git?.summary ?? ""].filter { !$0.isEmpty }).joined(separator: "\n") }
+                if live { ContextMeter(agent: agent, model: model) } // a figure for now, not for the past
+                let extra = [fork ? "Fork" : nil, live && agent.background > 0 ? "\(agent.background) in background" : nil].compactMap { $0 }
+                if !extra.isEmpty { Text(extra.joined(separator: ", ")).font(look.font(0.85)).foregroundStyle(look.ink2).lineLimit(1) }
+            }
+        }
+    }
+    func status(_ live: Bool) -> String {
+        if !live { return (model.digest.minutes[agent.agent] ?? model.digest.minutes[agent.id]).map { "\(Rules.span(Double($0) * 60)) active" } ?? "" }
+        switch agent.state {
+        case .input: return "Waiting for you"
+        case .failed: return "Failed"
+        case .working: return agent.since.map { Rules.timer(model.now.timeIntervalSince($0)) } ?? "Working"
+        case .idle: return Rules.ago(model.now.timeIntervalSince(agent.updated))
+        }
+    }
+}
+struct ContextMeter: View {
+    let agent: Agent, model: Model
+    @Environment(\.look) var look
+    var body: some View {
+        if let used = agent.context, let window = agent.window, window > 0 {
+            let share = Double(used) / Double(window)
+            HStack(spacing: look.u * 0.4) { Meter(share: share, warn: 0.75).frame(width: look.u * 4.5); Text("\(Int((share * 100).rounded()))% of \(Rules.compact(window))").font(look.font(0.85)).foregroundStyle(look.ink2).monospacedDigit().fixedSize() }
+                .hint(model) { _ in "\(used.formatted()) of \(window.formatted()) tokens in context" }
+        }
+    }
+}

@@ -1,0 +1,6 @@
+.build/
+.swiftpm/
+CmuxRemoteLayerKit
+*.app/
+demo/world/
+.DS_Store
