@@ -107,7 +107,8 @@ public actor ActivityIndex {
         return true
     }
 
-    public func digest(from: Date, to: Date, columns most: Int, stripFrom: Date, stripTo: Date, stripCount: Int) -> Digest {
+    /// `only` limits the graphs to some chats; the minutes are always everyone's, for the list of who was active.
+    public func digest(from: Date, to: Date, columns most: Int, stripFrom: Date, stripTo: Date, stripCount: Int, only: Set<String>? = nil) -> Digest {
         var d = Digest()
         d.step = Scale.step(to.timeIntervalSince(from), most: most)
         let low = Int32(from.timeIntervalSince1970 / 60), high = Int32(to.timeIntervalSince1970 / 60), first = Scale.start(from, d.step) - d.step
@@ -117,16 +118,19 @@ public actor ActivityIndex {
         var active = [Set<String>](repeating: [], count: max(1, stripCount)), earliest = Int32.max
         for (chat, minutes) in chats.merging(ledger, uniquingKeysWith: { a, _ in a }) {
             var inside: [Int32] = []
+            let counts = only?.contains(chat) ?? true
             for (m, families) in minutes {
                 earliest = min(earliest, m)
                 let date = Date(timeIntervalSince1970: Double(m) * 60), slot = Int(date.timeIntervalSince(stripFrom) / stripStep)
-                if active.indices.contains(slot), date >= stripFrom { active[slot].insert(chat) }
+                if counts, active.indices.contains(slot), date >= stripFrom { active[slot].insert(chat) }
                 guard m >= low, m <= high else { continue }
                 inside.append(m)
                 let i = Int(date.timeIntervalSince(first) / d.step)
-                if columns.indices.contains(i) { for (f, n) in families where n > 0 { columns[i].tokens[f, default: 0] += n } }
+                if counts, columns.indices.contains(i) { for (f, n) in families where n > 0 { columns[i].tokens[f, default: 0] += n } }
             }
             guard !inside.isEmpty else { continue }
+            d.minutes[chat] = inside.count
+            guard counts else { continue }
             inside.sort()
             var bars: [Bar] = [], start = inside[0], end = inside[0], sums: [Family: Int] = [:]
             func close() {
@@ -139,7 +143,7 @@ public actor ActivityIndex {
                 for (f, n) in minutes[m]! { sums[f, default: 0] += n }
             }
             close()
-            d.bars[chat] = bars; d.minutes[chat] = inside.count
+            d.bars[chat] = bars
         }
         d.columns = columns; d.strip = active.map(\.count); d.stripFrom = stripFrom; d.stripTo = stripTo
         d.earliest = earliest == .max ? nil : Date(timeIntervalSince1970: Double(earliest) * 60)
@@ -202,12 +206,19 @@ extension Transcript {
             }
             var size = 0, first = found.count
             while first > 0, size + found[first - 1].count <= most { first -= 1; size += found[first].count }
-            return found[first...].compactMap { try? JSONSerialization.jsonObject(with: Data(bytes[$0])) as? [String: Any] }
+            return found[first...].compactMap { range in autoreleasepool { try? JSONSerialization.jsonObject(with: Data(bytes[range])) as? [String: Any] } }
         }
     }
     public static func entries(_ path: String, codex: Bool, from: Date, to: Date) -> [Entry] {
         let rows = slice(path, from: from, to: to)
         return codex ? self.codex(rows) : claude(rows)
+    }
+    /// Everything a chat and its subagents did in a period, read once for the logs, the marks and the tools.
+    public static func all(_ path: String, codex: Bool, from: Date, to: Date, most: Int = 64 << 20) -> [Entry] {
+        // These are kept for the whole period, so each keeps only what the lists show of it.
+        func light(_ list: [Entry]) -> [Entry] { list.map { e in var e = e; e.text = String(e.text.prefix(200)); e.command = String(e.command.prefix(1500)); e.output = String(e.output.suffix(6000)); return e } }
+        if codex { return autoreleasepool { light(self.codex(slice(path, from: from, to: to, most: most), all: true)) } }
+        return ([path] + subagents(path, since: from)).flatMap { name in autoreleasepool { light(claude(slice(name, from: from, to: to, most: most), all: true)) } }
     }
     public static func commands(_ path: String, chat: String, codex: Bool, from: Date, to: Date) -> [PastCommand] {
         let entries = codex ? self.codex(slice(path, from: from, to: to), all: true) : ([path] + subagents(path, since: from)).flatMap { claude(slice($0, from: from, to: to) { Bytes.find($0, "\"tool_use\"") != nil || Bytes.find($0, "\"tool_result\"") != nil }, all: true) }

@@ -39,6 +39,25 @@ public enum Rules {
         return replace(t, "\\s+", " ").trimmingCharacters(in: .whitespaces)
     }
 
+    /// A reply as words: a card or drawing written in code keeps only what it says.
+    public static func prose(_ text: String) -> String {
+        guard text.contains("```") else { return text }
+        var out: [String] = [], block: [String]?, kind = ""
+        for line in text.components(separatedBy: "\n") {
+            if line.hasPrefix("```") {
+                if let inside = block {
+                    if ["html", "svg"].contains(kind) {
+                        let bare = replace(replace(inside.joined(separator: "\n"), "(?s)<(style|script)[^>]*>.*?</\\1>", ""), "<[^>]*>", " ")
+                        let words = bare.components(separatedBy: "\n").map { replace($0, "\\s+", " ").trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                        if kind == "html" { out += words.map { $0.replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">").replacingOccurrences(of: "&amp;", with: "&") } } else { out.append("[Drawing]") }
+                    } else if ["mermaid", "chart", "vega-lite"].contains(kind) { out.append("[Chart]") } else { out += inside }
+                    block = nil
+                } else { block = []; kind = line.dropFirst(3).trimmingCharacters(in: .whitespaces).lowercased() }
+            } else if block != nil { block!.append(line) } else { out.append(line) }
+        }
+        return (out + (block ?? [])).joined(separator: "\n")
+    }
+
     /// Hides what looks like a credential: this pane sits on a second screen. A guard, not a guarantee.
     public static func mask(_ text: String) -> String {
         var t = replace(text, "\\b(sk-[A-Za-z0-9_-]{8}|gh[pousr]_[A-Za-z0-9]{4}|github_pat_[A-Za-z0-9]{4}|xox[abprs]-[A-Za-z0-9]{4}|AKIA[A-Z0-9]{4}|cmux_pat_[A-Za-z0-9]{2})[A-Za-z0-9_-]+", "$1…hidden")

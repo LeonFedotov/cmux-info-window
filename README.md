@@ -14,11 +14,21 @@ When several agents work at once, the questions are always the same. Which one n
 
 ## What it shows
 
-- **Agents as a tree.** Who started whom, with subagents and forks. Each has its model, effort, project, branch, uncommitted changes and how full its context is. Agents that wait for you come first.
+- **Agents by workspace, as a tree.** Who started whom, with subagents and forks. Each has its model, effort, project, branch, uncommitted changes and how full its context is. Agents that wait for you come first.
 - **Live command logs.** The output of the commands your agents run, as it is printed, each named by what it is for.
-- **Graphs.** Who worked when, tokens written by model, and processor, memory and log rate.
+- **The last ten hours in detail.** When sessions started and closed, and every commit, pull request, merge and publish, with the tools used between them.
+- **Graphs.** Who worked when and tokens written by model, on one time axis, and processor, memory and log rate.
+- **Pull requests** of the repositories your agents work in: open, draft, merged or closed.
+- **Tools.** The MCP servers, plugins, skills and programs in use. Click one to see where.
+- **Usage** by model, and your accounts' limits.
 - **History.** Every past chat on the Mac, with search.
-- **Usage limits and pull requests** from your recent chats.
+
+Choose an agent or a workspace, and all of it shows only that.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/workspace-dark.png">
+  <img src="docs/workspace-light.png" alt="A chosen workspace: its three agents, their last ten hours with commits marked, their tokens, commands, pull requests, tools and usage.">
+</picture>
 
 It fills a second screen or fits a narrow split.
 
@@ -28,6 +38,12 @@ It fills a second screen or fits a narrow split.
     <img src="docs/narrow-light.png" width="300" alt="The same view in a narrow pane, stacked in one column.">
   </picture>
 </p>
+
+### See it move
+
+**Motion** draws the same work as a living picture. Each workspace is an island and each agent a body in the colour of its model; the ring around it shows how full its context is. A prompt flies in from you, a reply floats up, a running command circles its agent until it ends green or red, and an agent that waits for you pulses. Nothing moves that did not happen. When all is quiet, or when you choose a period in the past, it replays what was done.
+
+<p align="center"><img src="docs/motion.gif" width="800" alt="Agents drawn as glowing bodies on round islands, with commands circling them and short messages rising from them."></p>
 
 ### Watch a session without joining it
 
@@ -88,6 +104,7 @@ flowchart LR
         temp["Output files of running commands"]
         git["git status of agents' folders"]
     end
+    gh["GitHub, through gh: pull requests"] --> core
     cmux --> core["InfoCore: reads, matches, hides credentials"]
     records --> core
     temp --> core
@@ -96,7 +113,7 @@ flowchart LR
     core -.->|"processor, memory and log rate"| file["samples.csv"]
 ```
 
-- **It stays on your Mac.** The app makes no network requests. (`build.sh` does, to fetch the SDK.)
+- **Your work stays on your Mac.** The one thing the app asks the network is the state of pull requests, through your own signed-in `gh` command, for the repositories your agents work in. Without `gh` it asks nothing. (`build.sh` fetches the SDK.)
 - **It asks cmux for the `see` level only**, which cannot type into terminals or chats or change anything.
 - **It does read your chats.** That is how it names commands and shows past ones, so treat the pane like the chats themselves, above all on a shared screen.
 - **It hides what looks like a password, key or token** in logs. That is a guard, not a guarantee.
@@ -122,6 +139,8 @@ It is a small native Mac app. cmux starts it when its tab opens, draws it inside
 | `Sources/InfoCore/Logs.swift` | Follows the files that running commands write to, and matches each to its command |
 | `Sources/InfoCore/Activity.swift` | Indexes who worked in which minute, and holds the rules for periods |
 | `Sources/InfoCore/Stream.swift` | One reader for every tool's session events, past chats, and the tree of who started whom |
+| `Sources/InfoCore/Tools.swift` | Reads commands for the programs they run, and for commits, pull requests and publishes |
+| `Sources/InfoCore/Places.swift` | Workspaces, pull requests, and the events that Motion draws |
 | `Sources/InfoCore/Rules.swift` | Names, numbers, and hiding credentials |
 | `Sources/InfoWindow` | The pane, in SwiftUI |
 
@@ -141,6 +160,8 @@ demo/picture.sh       # draws the pictures above from an invented world, after .
 ## Limits
 
 - Built and used on one Mac, with a nightly build of cmux 2.0. The records it reads belong to other tools and can change without notice.
+- A publish is recognised by its command (`npm publish`, `wrangler deploy`, `deploy.sh` and the like), so one done another way is missed.
+- Motion draws up to 24 pictures a second and uses a quarter of a processor core while it is open.
 - Short commands can finish before the pane sees them live. They show up later, from the chat's record.
 - Each time you open it you get another tab; cmux does not reuse one that is open.
 

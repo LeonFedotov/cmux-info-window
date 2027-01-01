@@ -26,8 +26,9 @@ if [ ! -f "$SDK/Package.swift" ]; then
   mv "$TMP" "$CACHE"
 fi
 ln -sfn "$SDK" "$DIR/CmuxRemoteLayerKit"
-swift build -c release --package-path "$DIR"
-BIN=$(swift build -c release --package-path "$DIR" --show-bin-path)/$NAME
+# The package looks for that link, so its description must be read again and never from a cache.
+swift build --manifest-cache none -c release --package-path "$DIR"
+BIN=$(swift build --manifest-cache none -c release --package-path "$DIR" --show-bin-path)/$NAME
 WORK=$(mktemp -d)
 STAGE=$WORK/new/$NAME.app
 mkdir -p "$STAGE/Contents/MacOS" "$WORK/old"

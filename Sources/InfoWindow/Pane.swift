@@ -7,29 +7,58 @@ struct RootView: View {
     @Environment(\.colorScheme) var scheme
     var body: some View {
         GeometryReader { g in
-            let u = min(28, max(12, g.size.width / 125)), look = Look(dark: scheme == .dark, u: u), wide = g.size.width >= 1000 && g.size.height >= 620
+            let u = min(28, max(12, g.size.width / 125)), look = Look(dark: scheme == .dark, u: u), wide = g.size.width >= 1200 && g.size.height >= 700
             Group {
                 if wide {
-                    let room = g.size.height - u * 13.6, chosen = model.choice != nil, top = room * (chosen ? 0.6 : 0.5)
+                    let room = g.size.height - u * 12.6, width = g.size.width - u * 4.4, chosen = model.choice != nil, several = (model.scope?.count ?? 0) > 2
                     VStack(spacing: u) {
                         Header(model: model, tiles: true).frame(height: u * 4.8)
                         StripBar(model: model, wide: true).frame(height: u * 3.4)
-                        HStack(spacing: u) {
-                            AgentsCard(model: model).frame(width: (g.size.width - u * 3.4) * 0.44)
-                            if chosen { SessionCard(model: model) } else { VStack(spacing: u) { TimelineCard(model: model).frame(height: (top - u) * 0.57); ColumnsCard(model: model) } }
-                        }.frame(height: top)
-                        HStack(spacing: u) { LogsCard(model: model, wide: true); SideCard(model: model).frame(width: u * 18) }
+                        if model.page == .motion {
+                            HStack(spacing: u) {
+                                MotionView(model: model)
+                                if chosen { SessionCard(model: model).frame(width: width * 0.34) }
+                            }
+                        } else {
+                            HStack(spacing: u) {
+                                VStack(spacing: u) { AgentsCard(model: model).frame(height: (room - u) * 0.56); LogsCard(model: model, wide: true) }.frame(width: width * 0.4)
+                                VStack(spacing: u) {
+                                    if chosen {
+                                        SessionCard(model: model)
+                                        ZoomCard(model: model).frame(height: max(u * 8.5, (room - u * 2) * (several ? 0.3 : 0.18)))
+                                        ColumnsCard(model: model).frame(height: max(u * 9, (room - u * 2) * 0.2))
+                                    } else {
+                                        ZoomCard(model: model).frame(height: (room - u * 2) * 0.4)
+                                        TimelineCard(model: model).frame(height: (room - u * 2) * 0.33)
+                                        ColumnsCard(model: model)
+                                    }
+                                }.frame(width: width * 0.4)
+                                VStack(spacing: u) {
+                                    UsageCard(model: model).frame(height: (room - u * 2) * 0.34)
+                                    PullsCard(model: model).frame(height: (room - u * 2) * 0.3)
+                                    ToolsCard(model: model)
+                                }
+                            }
+                        }
                     }.padding(u * 1.2)
                 } else {
                     ScrollView { VStack(spacing: u) {
                         Header(model: model, tiles: false)
                         StripBar(model: model, wide: false)
-                        AgentsCard(model: model).frame(height: u * 30)
-                        if model.choice != nil { SessionCard(model: model).frame(height: u * 40) }
-                        LogsCard(model: model, wide: g.size.width >= 700).frame(height: u * 34)
-                        TimelineCard(model: model).frame(height: u * 18)
-                        ColumnsCard(model: model).frame(height: u * 15)
-                        SideCard(model: model).frame(height: u * 22)
+                        if model.page == .motion {
+                            MotionView(model: model).frame(height: max(u * 34, g.size.height * 0.62))
+                            if model.choice != nil { SessionCard(model: model).frame(height: u * 40) }
+                        } else {
+                            AgentsCard(model: model).frame(height: u * 30)
+                            if model.choice != nil { SessionCard(model: model).frame(height: u * 40) }
+                            LogsCard(model: model, wide: g.size.width >= 700).frame(height: u * 34)
+                            ZoomCard(model: model).frame(height: u * 20)
+                            TimelineCard(model: model).frame(height: u * 18)
+                            ColumnsCard(model: model).frame(height: u * 15)
+                            UsageCard(model: model).frame(height: u * 20)
+                            PullsCard(model: model).frame(height: u * 18)
+                            ToolsCard(model: model).frame(height: u * 22)
+                        }
                     }.padding(u) }
                 }
             }
@@ -55,7 +84,7 @@ struct Header: View {
     }
     var line: String {
         if let problem = model.problem { return problem }
-        if !model.period.isLive { return "\(spell(model.window)), \(Rules.plural(model.allLogs.count, "command"))" }
+        if !model.period.isLive { return "\(spell(model.window)), \(Rules.plural(model.commandCount, "command"))" }
         return "\(model.working.count) working, \(model.waiting.count) waiting for you, \(Rules.plural(model.running.count, "live log"))"
     }
     func values(_ of: @escaping (Sample) -> Double) -> [Double?] { let w = model.window; return SampleStore.line(model.samples, from: w.from, to: w.to, count: 60, of) }
@@ -159,13 +188,17 @@ struct StripBar: View {
         let layout = wide ? AnyLayout(HStackLayout(spacing: look.u)) : AnyLayout(VStackLayout(alignment: .leading, spacing: look.u * 0.5))
         layout {
             HStack(spacing: 2) {
+                Toggling(title: "Overview", on: Binding(get: { model.page == .overview }, set: { _ in model.page = .overview }))
+                Toggling(title: "Motion", on: Binding(get: { model.page == .motion }, set: { _ in model.page = .motion }))
+                Rectangle().fill(look.axis).frame(width: 1, height: look.u * 1.2).padding(.horizontal, look.u * 0.5)
                 ForEach(Self.lengths, id: \.0) { name, length in
                     Toggling(title: name, on: Binding(get: { model.period == .live(length) }, set: { _ in model.show(.live(length)) }))
                 }
+                Toggling(title: "Max", on: Binding(get: { model.isLongest }, set: { _ in model.show(.live(model.longest)) }))
             }.fixedSize()
             Strip(model: model).frame(height: look.u * 3.4)
             HStack(spacing: look.u * 0.4) {
-                if model.period.isLive { Dot(color: look.good); Text("Live, last \(Rules.span(model.period.length))").foregroundStyle(look.ink2) }
+                if model.period.isLive { Dot(color: look.good); Text(model.isLongest ? "Live, all \(Int((model.period.length / 86400).rounded(.up))) days" : "Live, last \(Rules.span(model.period.length))").foregroundStyle(look.ink2) }
                 else { Text(spell(model.window)); Pill(title: "Go live") { model.show(.live(86400)) } }
                 if !model.earlier.isEmpty { Pill(title: "Back") { model.back() } }
             }.font(look.font(0.9)).lineLimit(1).fixedSize()

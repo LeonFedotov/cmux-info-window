@@ -48,6 +48,11 @@ struct Chip<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View { HStack(spacing: look.u * 0.4) { content }.font(look.font(0.85)).foregroundStyle(look.ink2).lineLimit(1).padding(.horizontal, look.u * 0.6).padding(.vertical, look.u * 0.12).overlay(Capsule().strokeBorder(look.edge)) }
 }
+/// A timer that ticks by itself, so a second passing redraws these digits and nothing else.
+struct Ticking: View {
+    let since: Date
+    var body: some View { TimelineView(.periodic(from: since, by: 1)) { t in Text(Rules.timer(t.date.timeIntervalSince(since))) } }
+}
 struct Meter: View {
     @Environment(\.look) var look
     var share: Double, warn = 0.7, critical = 0.9

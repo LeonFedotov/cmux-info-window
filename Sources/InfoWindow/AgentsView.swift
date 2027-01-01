@@ -11,6 +11,7 @@ struct AgentsCard: View {
                 Toggling(title: "Agents", on: Binding(get: { !model.showsHistory }, set: { _ in model.showsHistory = false }))
                 Toggling(title: "History", on: Binding(get: { model.showsHistory }, set: { _ in model.showsHistory = true }))
                 Spacer()
+                if !model.showsHistory, !model.places.isEmpty { Toggling(title: "By workspace", on: $model.byPlace) }
                 if model.showsHistory {
                     Picker("Tool", selection: $model.harness) { Text("All tools").tag(String?.none); ForEach(Array(Set(model.history.map { Rules.harness($0.harness) })).sorted(), id: \.self) { Text($0).tag(String?.some($0)) } }.labelsHidden().pickerStyle(.menu).fixedSize()
                     SearchField(prompt: "Search chats", text: $model.search).frame(width: look.u * 13)
@@ -73,11 +74,21 @@ struct TreeRowView: View {
         HStack(alignment: .top, spacing: 0) {
             ForEach(0..<row.depth, id: \.self) { _ in Rectangle().fill(look.axis).frame(width: 1).padding(.leading, look.u * 0.75).padding(.trailing, look.u * 0.75) }
             Group {
-                if case .agent = row.item, row.children > 0 {
+                if case .place = row.item { chevron }
+                else if case .agent = row.item, row.children > 0 {
                     Button { if row.open { model.closed.insert(row.id) } else { model.closed.remove(row.id) } } label: { Image(systemName: row.open ? "chevron.down" : "chevron.right").font(look.font(0.7, .semibold)).foregroundStyle(look.ink2).frame(width: look.u * 1.2, height: look.u * 1.4).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(row.open ? "Hide what it started" : "Show what it started")
                 } else { Color.clear.frame(width: look.u * 1.2, height: 1) }
             }.padding(.top, look.u * 0.4)
             switch row.item {
+            case let .place(p, working, waiting, count): RowButton(chosen: model.choice == .place(p.id)) { model.select(model.choice == .place(p.id) ? nil : .place(p.id)) } content: {
+                HStack(spacing: look.u * 0.5) {
+                    Image(systemName: p == .none ? "rectangle.dashed" : "rectangle.stack").foregroundStyle(look.ink2)
+                    Text(p.name).font(look.font(1, .semibold)).lineLimit(1); Spacer(minLength: 4)
+                    if waiting > 0 { Dot(color: look.warning); Text("\(waiting) waiting") }
+                    if working > 0 { Dot(color: look.good); Text("\(working) working") }
+                    Text(Rules.plural(count, "agent")).foregroundStyle(look.ink2)
+                }.font(look.font(0.85)).lineLimit(1)
+            }
             case let .agent(a): RowButton(chosen: model.choice == .agent(a.id)) { model.select(model.choice == .agent(a.id) ? nil : .agent(a.id)) } content: { AgentRow(model: model, agent: a, fork: row.fork) }
             case let .sub(s, chat): RowButton(chosen: model.choice == .sub(s.id, chat: chat)) { model.select(.sub(s.id, chat: chat)) } content: {
                 HStack(spacing: look.u * 0.6) { Dot(color: s.running && model.period.isLive ? look.good : nil); Text(s.title.isEmpty ? "Subagent" : s.title).lineLimit(1); Spacer(minLength: 4); Text(!model.period.isLive ? "Subagent" : s.running ? "Subagent, running" : "Subagent, \(s.state)").font(look.font(0.85)).foregroundStyle(look.ink2).fixedSize() }
@@ -85,6 +96,11 @@ struct TreeRowView: View {
             case let .more(n, chat): Button { if row.open { model.finished.remove(chat) } else { model.finished.insert(chat) } } label: { Text(row.open ? "Hide finished subagents" : "Show \(Rules.plural(n, "finished subagent"))").font(look.font(0.85)).foregroundStyle(look.ink2).underline().padding(look.u * 0.5).contentShape(Rectangle()) }.buttonStyle(.plain)
             }
         }
+    }
+}
+extension TreeRowView {
+    var chevron: some View {
+        Button { if row.open { model.closed.insert(row.id) } else { model.closed.remove(row.id) } } label: { Image(systemName: row.open ? "chevron.down" : "chevron.right").font(look.font(0.7, .semibold)).foregroundStyle(look.ink2).frame(width: look.u * 1.2, height: look.u * 1.4).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(row.open ? "Hide its agents" : "Show its agents")
     }
 }
 struct AgentRow: View {
@@ -98,7 +114,7 @@ struct AgentRow: View {
                 Dot(color: !live ? nil : agent.state == .working ? look.good : agent.state == .input ? look.warning : agent.state == .failed ? look.critical : nil)
                 MarkView(model: agent.model, harness: agent.harness)
                 Text(agent.title).font(look.font(busy ? 1.1 : 1, busy ? .semibold : .medium)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                Text(status(live)).foregroundStyle(look.ink2).monospacedDigit().lineLimit(1).fixedSize()
+                Group { if live, agent.state == .working, let since = agent.since { Ticking(since: since) } else { Text(status(live)) } }.foregroundStyle(look.ink2).monospacedDigit().lineLimit(1).fixedSize()
             }
             if busy { Text([agent.step, agent.last, "Thinking"].first { !$0.isEmpty }!).lineLimit(1) }
             HStack(spacing: look.u * 0.5) {
@@ -116,7 +132,7 @@ struct AgentRow: View {
         switch agent.state {
         case .input: return "Waiting for you"
         case .failed: return "Failed"
-        case .working: return agent.since.map { Rules.timer(model.now.timeIntervalSince($0)) } ?? "Working"
+        case .working: return "Working"
         case .idle: return Rules.ago(model.now.timeIntervalSince(agent.updated))
         }
     }

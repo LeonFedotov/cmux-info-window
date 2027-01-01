@@ -145,3 +145,65 @@ import Testing
     try #"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"<system-reminder>\\nsetup\\n</system-reminder>"},{"type":"text","text":"Hello"}]}}"#.appending("\n").write(toFile: path, atomically: true, encoding: .utf8)
     #expect(Transcript.claude(path).map(\.text) == ["Hello"] && Transcript.claude(path).map(\.kind) == [.person])
 }
+
+@Test func agentsGroupByWorkspace() throws {
+    let snapshot = #"{"workspaces":[{"id":"ws_1","name":"Notes","index":0,"extra":{"key":"k1"}},{"id":"ws_2","name":"Site","index":1,"extra":{"key":"k2"}}],"screens":[{"id":"s1","workspace_id":"ws_2"}],"panes":[{"id":"p1","screen_id":"s1"}],"tabs":[{"id":"t","pane_id":"p1","agent_session":"moved"}]}"#
+    let (places, shown) = try #require(Parse.places(Data(snapshot.utf8)))
+    #expect(places.map(\.name) == ["Notes", "Site"] && shown == ["moved": "k2"])
+    func agent(_ id: String, _ state: Agent.State = .idle, by: String? = nil, place: String? = nil) -> Agent { Agent(id: id, agent: id, title: id, state: state, model: nil, effort: nil, folder: "", branch: nil, step: "", since: nil, updated: Date(), last: "", startedBy: by, place: place) }
+    let list = [agent("lead", place: "k1"), agent("child", .working, by: "lead", place: "k2"), agent("moved", place: "k1"), agent("gone", place: "k9")]
+    let homes = Tree.homes(list, places: places, shown: shown)
+    #expect(homes == ["lead": "k1", "child": "k1", "moved": "k2", "gone": ""])
+    let rows = Tree.grouped(list, places: places, homes: homes, closed: [], finished: []) { _ in true }
+    #expect(rows.map(\.id) == ["place/k1", "lead", "child", "place/k2", "moved", "place/", "gone"])
+    #expect(Tree.grouped(list, places: places, homes: homes, closed: ["place/k1"], finished: []) { _ in true }.map(\.id).prefix(2) == ["place/k1", "place/k2"])
+}
+@Test func pullRequestsHaveAState() throws {
+    let json = #"[{"number":7,"title":"Add sync","state":"OPEN","isDraft":true,"url":"https://github.com/o/r/pull/7","headRefName":"feat/sync","createdAt":"2026-12-31T10:00:00Z","updatedAt":"2026-12-31T11:00:00Z"},{"number":6,"title":"Fix","state":"MERGED","isDraft":false,"url":"https://github.com/o/r/pull/6"}]"#
+    let list = try #require(Pull.list(Data(json.utf8)))
+    #expect(list.map(\.state) == [.draft, .merged] && list[0].name == "r #7" && list[0].branch == "feat/sync")
+    #expect(Pull(link: "https://example.com/o/r/pull/7") == nil)
+    #expect(["git@github.com:o/r.git", "https://github.com/o/r", "ssh://git@github.com/o/r.git"].map(Pull.repo(remote:)) == ["o/r", "o/r", "o/r"])
+    #expect(Pull.repo(remote: "git@gitlab.com:o/r.git") == nil)
+}
+@Test func entriesBecomeBeats() {
+    var e = Entry(id: "t", kind: .tool, title: "Run the tests", command: "make test", status: "failed", at: Date(timeIntervalSince1970: 5)); e.sort = "execute"
+    let b = Beat(e, chat: "c")
+    #expect(b?.kind == .command && b?.failed == true && b?.text == "Run the tests")
+    #expect(Beat(Entry(id: "a", kind: .agent, text: "**Done**", at: Date()), chat: "c")?.text == "Done")
+    #expect(Beat.sort(tool: "Grep") == "search")
+}
+@Test func graphsCanShowSomeChatsOnly() async throws {
+    let index = ActivityIndex(), now = Date(timeIntervalSince1970: 1_000_000)
+    await index.set(ledger: ["a", "b"].map { Turn(id: $0, start: now - 600, end: now - 300, family: .opus, tools: 1, tokens: 10) })
+    let d = await index.digest(from: now - 3600, to: now, columns: 10, stripFrom: now - 3600, stripTo: now, stripCount: 4, only: ["a"])
+    #expect(Set(d.bars.keys) == ["a"] && Set(d.minutes.keys) == ["a", "b"] && d.columns.map(\.total).reduce(0, +) == 10)
+}
+
+@Test func onlyWhatRunsCounts() {
+    #expect(Mark.kinds("git -C app add -A && git -C app -c user.name=x commit -m 'ready'") == [.commit])
+    #expect(Mark.kinds("echo 'run git commit then npm publish'; grep -rn 'gh pr create' .") == [])
+    #expect(Mark.kinds("cat > notes.md <<'E'\ngit commit\nnpm publish\nE\ngit push origin main") == [.push])
+    #expect(Mark.kinds("gh pr create --title 'Add sync' && gh pr merge 7 --squash") == [.pull, .merge])
+    #expect(Mark.kinds("npx wrangler pages deploy dist") == [.publish] && Mark.kinds("npm publish --dry-run") == [] && Mark.kinds("./deploy.sh") == [.publish])
+}
+@Test func toolsInUse() {
+    #expect(Shell.programs("cd app && FOO=1 npm test 2>&1 | tail -5; /usr/bin/python3 -I x.py; git status") == ["npm", "python3", "git"])
+    func entry(_ tool: String, _ command: String = "", detail: String = "") -> Entry { var e = Entry(id: "1", kind: .tool, command: command, at: Date()); e.tool = tool; e.detail = detail; return e }
+    #expect(ToolUse.uses(entry("mcp__claude_ai_Google_Drive__search_files"), chat: "c").map(\.name) == ["Google Drive"])
+    #expect(ToolUse.uses(entry("Skill", detail: "cmux:agents"), chat: "c").map { [$0.name, $0.detail] } == [["cmux", "agents"]])
+    #expect(ToolUse.uses(entry("Bash", "git push"), chat: "c").map(\.id) == ["local/git"])
+    #expect(ToolUse.uses(entry("mcp__d5ff5079-8e4f-4819-8bce-fc59d9697fdf__run"), chat: "c").map(\.name) == ["Unnamed server"])
+    #expect(Shell.programs("Caches One; swiftc a.swift; python3.12 x; home.css") == ["swiftc", "python3.12"])
+    #expect(Shell.programs("const a = await load('x'); console.log(a)") == [] && Shell.programs("node -e 'console.log(1)'") == ["node"])
+}
+
+@Test func pullRequestsAnAgentWorkedOn() {
+    #expect(Pull.touched("gh pr create -t x", output: "https://github.com/o/r/pull/9\n", repo: "o/r") == ["https://github.com/o/r/pull/9"])
+    #expect(Pull.touched("gh pr merge 7 --squash; gh pr close 8 -R a/b", output: "", repo: "o/r") == ["https://github.com/o/r/pull/7", "https://github.com/a/b/pull/8"])
+    #expect(Pull.touched("gh pr list; gh pr view 5", output: "https://github.com/o/r/pull/5", repo: "o/r") == [])
+}
+@Test func repliesReadAsWords() {
+    #expect(Rules.prose("Done.\n```html\n<style>a{b:c}</style><h4>What &amp; why</h4>\n<p>Two <b>parts</b></p>\n```\nEnd") == "Done.\nWhat & why\nTwo parts\nEnd")
+    #expect(Rules.prose("```swift\nlet a = 1\n```") == "let a = 1")
+}

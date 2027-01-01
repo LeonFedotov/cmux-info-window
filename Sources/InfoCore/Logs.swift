@@ -6,12 +6,16 @@ public struct LogStream: Identifiable, Equatable, Sendable {
     public enum State: Sendable { case running, finished, failed }
     public var id: Int, path: String, agent: String?, name: String, command = "", started: Date, last: Date
     public var state: State, exit: Int? = nil, size = 0, lines = 0, call: String? = nil
+    /// The tools it used, by `ToolUse.id`. A call that is no shell command, such as an MCP tool's, is `extra`.
+    public var tools: [String] = [], extra = false
     /// A command known from a session's events or record, not from a log file.
     public init(entry e: Entry, chat: String, path: String = "") {
         let open = e.isRunning && Date().timeIntervalSince(e.at ?? .distantPast) < 1800
         id = Self.number(e.id); self.path = path; agent = chat; name = e.title; command = e.command
         started = e.at ?? Date(); last = e.end ?? (open ? Date() : e.at ?? Date()); state = e.status == "failed" ? .failed : open ? .running : .finished
         size = e.output.utf8.count; lines = e.output.reduce(0) { $1 == "\n" ? $0 + 1 : $0 }; call = e.id
+        tools = ToolUse.uses(e, chat: chat).map(\.id); extra = e.command.isEmpty
+        if extra { command = [e.tool, e.detail].filter { !$0.isEmpty }.joined(separator: " ") }
     }
     public init(id: Int, path: String, agent: String?, name: String, started: Date, last: Date, state: State) { self.id = id; self.path = path; self.agent = agent; self.name = name; self.started = started; self.last = last; self.state = state }
     public static func number(_ id: String) -> Int { -abs(id.hashValue % (1 << 40)) - 1 }
@@ -46,7 +50,7 @@ public actor LogReader {
 
     public func scan() -> [LogStream] {
         let now = Date()
-        if now.timeIntervalSince(foldersAt) > 3 { folders = findFolders(); foldersAt = now }
+        if now.timeIntervalSince(foldersAt) > (folders.isEmpty ? 2 : 10) { folders = findFolders(); foldersAt = now }
         for f in folders {
             for name in (try? files.contentsOfDirectory(atPath: f.tasks)) ?? [] where name.hasSuffix(".output") {
                 let path = f.tasks + "/" + name

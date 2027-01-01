@@ -13,7 +13,7 @@ struct SessionCard: View {
         case let .agent(id): model.agent(id: id)
         case let .sub(_, chat): model.agent(id: chat)
         case let .past(key): model.history.first { $0.id == key }.flatMap { model.agent(session: $0.session) }
-        case nil: nil
+        case .place, nil: nil
         }
     }
     var chat: PastChat? {
@@ -47,7 +47,8 @@ struct SessionCard: View {
         if let m = (agent?.agent ?? chat?.session).flatMap({ model.digest.minutes[$0] }) { list.append(Fact(id: "Active in this period", value: Rules.span(Double(m) * 60))) }
         return list
     }
-    var body: some View {
+    var body: some View { if case let .place(id) = model.choice { PlaceCard(model: model, id: id) } else { session } }
+    @ViewBuilder var session: some View {
         let running = sub.map(\.running) ?? (agent?.state == .working), live = model.period.isLive
         Card {
             HStack(spacing: look.u * 0.6) {
@@ -84,6 +85,38 @@ struct SessionCard: View {
         .background(look.well, in: RoundedRectangle(cornerRadius: look.u * 0.5)).overlay(RoundedRectangle(cornerRadius: look.u * 0.5).strokeBorder(look.edge)).clipShape(RoundedRectangle(cornerRadius: look.u * 0.5))
     }
 }
+/// A workspace: its agents, what each said last, and the whole of their work.
+struct PlaceCard: View {
+    @ObservedObject var model: Model
+    let id: String
+    @Environment(\.look) var look
+    var body: some View {
+        let agents = model.agents(in: id).filter(model.active).sorted { ($0.state.rawValue, $1.updated) < ($1.state.rawValue, $0.updated) }, branches = Set(agents.compactMap { a in (model.git[a.folder]?.branch ?? a.branch).map { "\(a.project) on \($0)" } }).sorted()
+        Card {
+            HStack(spacing: look.u * 0.6) {
+                Image(systemName: "rectangle.stack").font(look.font(1.2)).foregroundStyle(look.ink2)
+                Text(model.place(id)?.name ?? "Workspace").font(look.font(1.2, .semibold)).lineLimit(1); Spacer(minLength: 4)
+                Button { model.select(nil) } label: { Image(systemName: "xmark").font(look.font(0.9, .semibold)).foregroundStyle(look.ink2).frame(width: look.u * 1.8, height: look.u * 1.8).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel("Close workspace").keyboardShortcut(.cancelAction)
+            }
+            Flow(spacing: look.u * 1.4, line: look.u * 0.5) {
+                fact("Agents", "\(agents.count), \(agents.filter { $0.state == .working }.count) working")
+                fact("Active in this period", Rules.span(Double(agents.compactMap { model.digest.minutes[$0.agent] ?? model.digest.minutes[$0.id] }.reduce(0, +)) * 60))
+                fact("Tokens written", Rules.compact(model.digest.columns.map(\.total).reduce(0, +)))
+                fact("Working in", branches.isEmpty ? "No folder" : branches.prefix(3).joined(separator: ", "))
+            }
+            Text("What each said last").font(look.font(0.85)).foregroundStyle(look.ink2)
+            ScrollView { LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(agents) { a in RowButton(chosen: false) { model.select(.agent(a.id)) } content: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: look.u * 0.5) { Dot(color: a.state == .working ? look.good : a.state == .input ? look.warning : nil); MarkView(model: a.model, harness: a.harness); Text(a.title).fontWeight(.medium).lineLimit(1); Spacer(minLength: 4); Text(a.state == .idle ? Rules.ago(model.now.timeIntervalSince(a.updated)) : a.state == .input ? "Waiting for you" : "Working").foregroundStyle(look.ink2).fixedSize() }
+                        Text([a.last, model.history.first { $0.session == a.agent }?.preview ?? "", a.step, "Nothing yet"].first { !$0.isEmpty }!).foregroundStyle(look.ink2).lineLimit(3)
+                    }
+                } }
+            }.padding(.trailing, look.u * 0.6) }
+        }
+    }
+    func fact(_ name: String, _ value: String) -> some View { VStack(alignment: .leading, spacing: 0) { Text(name).font(look.font(0.8)).foregroundStyle(look.ink2); Text(value).font(look.font(0.95)) }.lineLimit(1) }
+}
 struct EntryView: View {
     let entry: Entry
     @Environment(\.look) var look
@@ -94,7 +127,7 @@ struct EntryView: View {
         case .person:
             VStack(alignment: .leading, spacing: 2) { label("Prompt"); Text(entry.text.trimmingCharacters(in: .whitespacesAndNewlines)).lineLimit(open ? nil : 8) }
                 .padding(look.u * 0.6).frame(maxWidth: .infinity, alignment: .leading).background(look.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: look.u * 0.5)).onTapGesture { open.toggle() }
-        case .agent: Text(rich(String(entry.text.suffix(6000)))).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        case .agent: Text(rich(String(Rules.prose(entry.text).suffix(6000)))).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
         case .thought: Text(Rules.line(entry.text)).italic().foregroundStyle(look.ink2).lineLimit(open ? nil : 2).onTapGesture { open.toggle() }
         case .note: Text(entry.text).foregroundStyle(look.ink2)
         case .tool:

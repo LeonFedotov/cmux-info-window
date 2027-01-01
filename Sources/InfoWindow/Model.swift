@@ -4,7 +4,8 @@ import InfoCore
 import SwiftUI
 
 struct Tip: Equatable { var text: String; var at: CGPoint }
-enum Choice: Equatable { case agent(String), sub(String, chat: String), past(String) }
+enum Choice: Equatable { case place(String), agent(String), sub(String, chat: String), past(String) }
+enum Page { case overview, motion }
 
 /// Everything the pane shows. Work happens off the main thread; a value is set only when it changed,
 /// so an idle pane draws nothing.
@@ -21,6 +22,7 @@ enum Choice: Equatable { case agent(String), sub(String, chat: String), past(Str
     @Published var problem: String?
     @Published var loaded = false
     @Published var tip: Tip?
+    @Published var page = Page.overview
     // The period, and the ones before it.
     @Published private(set) var period = Period.live(86400)
     @Published private(set) var earlier: [Period] = []
@@ -28,6 +30,15 @@ enum Choice: Equatable { case agent(String), sub(String, chat: String), past(Str
     @Published var closed: Set<String> = []
     @Published var finished: Set<String> = []
     @Published var showsHistory = false
+    @Published var places: [Place] = []
+    @Published var homes: [String: String] = [:]
+    @Published var byPlace = true
+    // What was used and made, from the same records as the logs.
+    @Published var uses: [ToolUse] = []
+    @Published var marks: [InfoCore.Mark] = []
+    @Published var tool: String?
+    @Published var pulls: [Pull] = []
+    @Published var pullNote: String?
     @Published var search = ""
     @Published var harness: String?
     // The chosen session and what it said.
@@ -42,11 +53,17 @@ enum Choice: Equatable { case agent(String), sub(String, chat: String), past(Str
     @Published var follow = true
     @Published var who: String?
     @Published var logSearch = ""
+    @Published var logsFollowChoice = true
 
     let logs: LogReader, index = ActivityIndex(), store: SampleStore, home: String
     var open: (URL) -> Void = { _ in }, copy: (String) -> Void = { _ in }, keepsSamples = false
+    /// The `gh` command, for the state of pull requests; nil when it is not installed.
+    var gh: String? = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].first { FileManager.default.isExecutableFile(atPath: $0) }
+    let scene = SceneModel()
     private var source: Source?, tasks: [Task<Void, Never>] = [], reader: Task<Void, Never>?, digesting: Task<Void, Never>?, remembering: Task<Void, Never>?
-    private var pastText: [Int: String] = [:], others: [String: EventReader] = [:], ledger: [Turn] = [], tooMuch = false
+    private var pastText: [Int: String] = [:], others: [String: EventReader] = [:], memory: [String: Memory] = [:], shownIn: [String: String] = [:], closings: [String: Date] = [:], repos: [String: String] = [:], feeds: [String: EventReader] = [:]
+    private var touched: [String: Set<String>] = [:]
+    private struct Memory { var from: Date, upto: Date, entries: [Entry] }
 
     /// Another home and temp folder are for the demo: they keep your own records out of its pictures.
     init(home: String = NSHomeDirectory(), temp: String = "/private/tmp") {
@@ -68,7 +85,60 @@ enum Choice: Equatable { case agent(String), sub(String, chat: String), past(Str
         guard period.isLive else { return false }
         return a.state != .idle || a.subs.contains(where: \.running) || (digest.bars.isEmpty && now.timeIntervalSince(a.updated) < 2 * 86400)
     }
-    var tree: [TreeRow] { Tree.rows(agents, closed: closed, finished: finished, keep: active) }
+    var tree: [TreeRow] { byPlace && !places.isEmpty ? Tree.grouped(agents, places: places, homes: homes, closed: closed, finished: finished, keep: active) : Tree.rows(agents, closed: closed, finished: finished, keep: active) }
+    func place(_ id: String) -> Place? { id.isEmpty ? Place.none : places.first { $0.id == id } }
+    func agents(in place: String) -> [Agent] { agents.filter { homes[$0.id] == place } }
+
+    /// The sessions the choice covers; nil when nothing is chosen, so everything shows.
+    var scope: Set<String>? {
+        switch choice {
+        case let .place(id): Set(agents(in: id).flatMap { [$0.agent, $0.id] })
+        case let .agent(id), let .sub(_, id): agent(id: id).map { [$0.agent, $0.id] }
+        case let .past(key): history.first { $0.id == key }.map { [$0.session] }
+        case nil: nil
+        }
+    }
+    var scopeName: String? {
+        switch choice {
+        case let .place(id): place(id)?.name
+        case let .agent(id), let .sub(_, id): agent(id: id)?.title
+        case let .past(key): history.first { $0.id == key }.map(name)
+        case nil: nil
+        }
+    }
+    func inScope(_ chat: String?) -> Bool { scope.map { s in chat.map(s.contains) ?? false } ?? true }
+
+    /// The detailed timeline: the last ten hours of the period, or all of a shorter one.
+    var zoom: (from: Date, to: Date) { let w = window; return (max(w.from, w.to - 36_000), w.to) }
+    var zoomMarks: [InfoCore.Mark] {
+        let z = zoom
+        var list = marks.filter { $0.at >= z.from && $0.at <= z.to && inScope($0.chat) }
+        for c in history where inScope(c.session) { if let at = c.created, at >= z.from, at <= z.to { list.append(.init(chat: c.session, kind: .start, text: "Session started", at: at)) } }
+        for (id, at) in closings where at >= z.from && at <= z.to { let chat = agent(id: id)?.agent ?? id; if inScope(chat), digest.minutes[chat] != nil { list.append(.init(chat: chat, kind: .close, text: "Tab closed", at: at)) } }
+        return list
+    }
+    struct ToolSum: Identifiable { var id: String, kind: ToolUse.Kind, name: String, count: Int, failed: Int, details: [String] }
+    var toolSums: [ToolSum] {
+        Dictionary(grouping: uses.filter { inScope($0.chat) }, by: \.id).map { id, list in
+            let details = Dictionary(grouping: list.map(\.detail).filter { !$0.isEmpty }) { $0 }.sorted { ($0.value.count, $1.key) > ($1.value.count, $0.key) }.map { "\($0.key), \($0.value.count)" }
+            return ToolSum(id: id, kind: list[0].kind, name: list[0].name, count: list.count, failed: list.filter(\.failed).count, details: details)
+        }.sorted { ($0.count, $1.name) > ($1.count, $0.name) }
+    }
+    /// Pull requests of the chosen agents: linked in their chats, or from a branch they work on.
+    var pullsShown: [Pull] {
+        let w = window, order: [Pull.State: Int] = [.open: 0, .draft: 1, .merged: 2, .closed: 3, .unknown: 4]
+        var list = pulls
+        if let scope {
+            let mine = agents.filter { scope.contains($0.agent) }, links = Set(mine.flatMap(\.pulls) + scope.flatMap { touched[$0] ?? [] }), branches = Set(mine.compactMap { a in repos[a.folder].flatMap { repo in (git[a.folder]?.branch ?? a.branch).map { "\(repo) \($0)" } } })
+            list = list.filter { links.contains($0.id) || branches.contains("\($0.repo) \($0.branch)") }
+        }
+        if !period.isLive { list = list.filter { ($0.created ?? .distantPast) <= w.to && ($0.updated ?? .distantFuture) >= w.from } }
+        return list.sorted { (order[$0.state]!, $1.updated ?? .distantPast) < (order[$1.state]!, $0.updated ?? .distantPast) }
+    }
+    var limitsShown: [Limit] { scope.map { s in limits.filter { !$0.chats.isDisjoint(with: s) } } ?? Array(limits.prefix(5)) }
+    /// All recorded time, as a period that slides with now.
+    var longest: TimeInterval { max(86400, now.timeIntervalSince(digest.earliest ?? now - 2_592_000)) }
+    var isLongest: Bool { period.isLive && period.length > 2_592_000 }
     /// Chats that worked in this period but are not open in cmux: a terminal's, the Codex app's, closed ones.
     var elsewhere: [PastChat] { history.filter { digest.minutes[$0.session] != nil && !isOpen($0) } }
     var activeCount: Int { digest.minutes.count }
@@ -82,14 +152,21 @@ enum Choice: Equatable { case agent(String), sub(String, chat: String), past(Str
     }
     /// cmux's own title for a chat it knows; its record may only hold a short name.
     func name(_ c: PastChat) -> String { agent(session: c.session)?.title ?? c.title }
-    var allLogs: [LogStream] {
-        let known = Set(streams.compactMap(\.call)), w = window
-        let all = (streams + past.filter { $0.call.map { !known.contains($0) } ?? true }).filter { $0.last >= w.from && $0.started <= w.to }
-        return all.sorted { ($0.state == .running ? 0 : 1, $1.last, $1.id) < ($1.state == .running ? 0 : 1, $0.last, $0.id) }
-    }
-    var shown: [LogStream] {
-        let words = logSearch.lowercased().split(separator: " ")
-        return Array(allLogs.lazy.filter { s in (self.who == nil || s.agent == self.who) && words.allSatisfy { "\(s.name) \(s.command)".lowercased().contains($0) } }.prefix(300))
+    /// The logs of the period and choice. Sorted only when something changed: this is asked for all the time.
+    @Published private(set) var shown: [LogStream] = []
+    @Published private(set) var commandCount = 0
+    private struct Filter: Equatable { var streams: [LogStream], past: Int, pastLast: Int?, search: String, who: String?, scope: Set<String>?, tool: String?, from: Int, to: Int }
+    private var filtered: Filter?
+    private func refilter() {
+        let w = window, scope = logsFollowChoice ? scope : nil, tool = tool, who = who
+        let key = Filter(streams: streams, past: past.count, pastLast: past.last?.id, search: logSearch, who: who, scope: scope, tool: tool, from: Int(w.from.timeIntervalSince1970 / 60), to: Int(w.to.timeIntervalSince1970 / 60))
+        guard key != filtered else { return }
+        filtered = key
+        let known = Set(streams.compactMap(\.call)), words = logSearch.lowercased().split(separator: " ")
+        let all = (streams + past.filter { $0.call.map { !known.contains($0) } ?? true }).filter { $0.last >= w.from && $0.started <= w.to.addingTimeInterval(60) }
+        set(\.commandCount, all.filter { !$0.extra }.count)
+        let some = all.filter { s in (scope == nil || s.agent.map(scope!.contains) ?? false) && (who == nil || s.agent == who) && (tool == nil ? !s.extra : s.tools.contains(tool!)) && words.allSatisfy { "\(s.name) \(s.command)".lowercased().contains($0) } }
+        set(\.shown, Array(some.sorted { ($0.state == .running ? 0 : 1, $1.last, $1.id) < ($1.state == .running ? 0 : 1, $0.last, $0.id) }.prefix(300)))
     }
     var running: [LogStream] { streams.filter { $0.state == .running } }
     var current: LogStream? { streams.first { $0.id == selected } ?? past.first { $0.id == selected } }
@@ -105,7 +182,7 @@ enum Choice: Equatable { case agent(String), sub(String, chat: String), past(Str
     }
     func back() { guard let last = earlier.popLast() else { return }; period = last; now = Date(); follow = last.isLive; changed() }
     private func changed() {
-        past = []; pastText = [:]
+        past = []; pastText = [:]; uses = []; marks = []; memory = [:]
         recount(); remember()
         if let choice { read(choice) }
         Task { await readLogs() }
@@ -117,40 +194,69 @@ enum Choice: Equatable { case agent(String), sub(String, chat: String), past(Str
     }
     func recount() {
         digesting?.cancel()
-        let w = window, strip = stripWindow
+        let w = window, strip = stripWindow, only = scope
         digesting = Task {
-            let d = await index.digest(from: w.from, to: w.to, columns: 30, stripFrom: strip.from, stripTo: strip.to, stripCount: 160)
+            let d = await index.digest(from: w.from, to: w.to, columns: 30, stripFrom: strip.from, stripTo: strip.to, stripCount: 160, only: only)
             if !Task.isCancelled { set(\.digest, d) }
         }
     }
-    /// Commands from the chats' records: a finished command's own log file is gone.
+    /// Commands, marks and tools from the chats' records: a finished command's own log file is gone.
+    /// Each record is read once; after that only its newest minutes are read again.
     func remember() {
         remembering?.cancel()
-        let w = window, homes = codexHomes
+        let w = window, homes = codexHomes, most = period.length > 172_800 ? 12 << 20 : 64 << 20
         remembering = Task {
             _ = await digesting?.value
-            let busy = digest.bars.compactMap { chat, bars in bars.last.map { (chat, $0.to) } }.sorted { $0.1 > $1.1 }.prefix(30).map(\.0), files = history
-            var streams: [LogStream] = [], text: [Int: String] = [:]
-            for chat in busy {
+            let busy = digest.minutes.keys.compactMap { chat in files[chat].map { (chat, $0) } }.sorted { $0.1.updated > $1.1.updated }.prefix(30)
+            for (chat, file) in busy {
                 guard !Task.isCancelled else { return }
-                let file = files.first { $0.session == chat }, tool = Rules.harness(file?.harness ?? agent(session: chat)?.harness ?? ""), codex = tool == "Codex"
-                guard let file, codex || tool == "Claude" else {
-                    // Any other tool cmux runs, Ollama and OpenCode included: its session events hold the commands.
-                    guard let a = agent(session: chat), let source, let events = try? await source(["acp", "session", "tail", a.id, "-n", "4000"]) else { continue }
-                    let entries = await Task.detached { () -> [Entry] in var r = EventReader(); r.feed(events); return r.entries }.value
-                    for e in entries where e.kind == .tool && !e.command.isEmpty && (e.at.map { $0 >= w.from && $0 <= w.to } ?? false) { let s = LogStream(entry: e, chat: chat); streams.append(s); text[s.id] = e.output }
-                    continue
-                }
-                let list = await Task.detached(priority: .utility) { () -> [PastCommand] in
-                    let path = file.path.hasSuffix(".jsonl") ? file.path : Transcript.codexPath(chat, homes: homes) ?? ""
-                    return Transcript.commands(path, chat: chat, codex: codex, from: w.from, to: w.to).suffix(400).map { $0 }
-                }.value
-                for c in list { streams.append(c.stream); text[c.stream.id] = c.output }
+                let tool = Rules.harness(file.harness), codex = tool == "Codex", had = memory[chat]
+                if let had, file.updated < had.upto - 60 { continue }
+                let from = had.map { max(w.from, $0.upto - 900) } ?? w.from
+                var fresh: [Entry]
+                if codex || tool == "Claude" {
+                    fresh = await Task.detached(priority: .utility) {
+                        let path = file.path.hasSuffix(".jsonl") ? file.path : Transcript.codexPath(chat, homes: homes) ?? ""
+                        return Transcript.all(path, codex: codex, from: from, to: w.to, most: most)
+                    }.value
+                } else if let a = agent(session: chat), let source, let events = try? await source(["acp", "session", "tail", a.id, "-n", "4000"]) {
+                    // Any other tool cmux runs, Ollama and OpenCode included: its session events hold the same.
+                    fresh = await Task.detached { () -> [Entry] in var r = EventReader(); r.feed(events); return r.entries }.value.filter { $0.at.map { $0 >= from && $0 <= w.to } ?? false }
+                } else { continue }
+                guard !Task.isCancelled else { return }
+                let kept = had?.entries.filter { $0.at.map { $0 < from } ?? false } ?? [], known = Set(kept.map(\.id))
+                fresh = fresh.filter { !known.contains($0.id) }
+                memory[chat] = Memory(from: w.from, upto: min(Date(), w.to), entries: kept + fresh)
             }
-            guard !Task.isCancelled else { return }
-            pastText = text; set(\.past, streams)
-            await readLogs()
+            await publish()
         }
+    }
+    private var files: [String: PastChat] { Dictionary(history.map { ($0.session, $0) }, uniquingKeysWith: { a, _ in a }) }
+    private func publish() async {
+        let all = memory.mapValues(\.entries), known = files, repos = repos
+        for (chat, entries) in all {
+            let repo = known[chat].flatMap { repos[$0.folder] }
+            touched[chat, default: []].formUnion(entries.filter { $0.command.contains("gh pr") || $0.command.contains("gh  pr") }.flatMap { Pull.touched($0.command, output: $0.output, repo: repo) })
+        }
+        let (streams, text, uses, marks, beats) = await Task.detached(priority: .utility) { () -> ([LogStream], [Int: String], [ToolUse], [InfoCore.Mark], [Beat]) in
+            var streams: [LogStream] = [], text: [Int: String] = [:], uses: [ToolUse] = [], marks: [InfoCore.Mark] = [], beats: [Beat] = []
+            for (chat, entries) in all {
+                for e in entries {
+                    if let b = Beat(e, chat: chat) { beats.append(b) }
+                    guard e.kind == .tool, let at = e.at else { continue }
+                    let used = ToolUse.uses(e, chat: chat)
+                    uses += used
+                    if !e.command.isEmpty || !used.isEmpty { let s = LogStream(entry: e, chat: chat); streams.append(s); text[s.id] = e.output }
+                    let kinds = e.status == "failed" ? [] : InfoCore.Mark.kinds(e.command)
+                    for k in kinds { marks.append(.init(chat: chat, kind: k, text: e.title, at: e.end ?? at)) }
+                    if kinds.isEmpty, let u = used.first(where: { $0.kind != .local }) ?? used.first { marks.append(.init(chat: chat, kind: .tool, text: u.name, at: at)) }
+                }
+            }
+            return (streams, text, uses, marks, beats.sorted { $0.at < $1.at })
+        }.value
+        guard !Task.isCancelled else { return }
+        pastText = text; set(\.past, streams); set(\.uses, uses); set(\.marks, marks); scene.replay(beats)
+        await readLogs()
     }
     var codexHomes: [String] {
         let accounts = home + "/.cmux/accounts"
@@ -166,7 +272,7 @@ enum Choice: Equatable { case agent(String), sub(String, chat: String), past(Str
         stop()
         self.source = source
         var basic = false
-        every({ self.working.isEmpty ? 8 : 3 }) {
+        every({ self.working.isEmpty ? 10 : 4 }) {
             do {
                 if !basic {
                     do {
@@ -179,15 +285,17 @@ enum Choice: Equatable { case agent(String), sub(String, chat: String), past(Str
         every({ self.git.isEmpty ? 2 : 15 }) {
             var found: [String: Git] = [:]
             for folder in Set(self.agents.filter(self.active).map(\.folder)) where !folder.isEmpty {
-                // macOS asks before an app reads these; a branch name is not worth a question.
-                if ["Documents", "Desktop", "Downloads"].contains(where: { folder.hasPrefix("\(self.home)/\($0)") }) { continue }
+                if self.asks(folder) { continue }
                 // GIT_OPTIONAL_LOCKS=0: never take the index lock an agent may need.
                 if let out = await Self.output("/usr/bin/git", ["-C", folder, "status", "--porcelain=v2", "--branch", "--ignore-submodules=dirty"], ["GIT_OPTIONAL_LOCKS": "0"]) { found[folder] = Parse.git(out) }
             }
             self.set(\.git, found)
         }
-        var first = true
-        every({ self.history.isEmpty ? 2 : self.working.isEmpty ? 30 : 8 }) {
+        var first = true, waits = 0
+        every({ first ? 1 : self.working.isEmpty ? 30 : 8 }) {
+            // The ledger knows sessions by cmux's id and the records by the tool's: without the agents
+            // that tie the two together, the same work would count twice.
+            if !self.loaded, waits < 15 { waits += 1; return }
             if let text = try? await source(["acp", "chats", "list", "--json", "-n", "2000"]), let list = Parse.history(Data(text.utf8)) { self.set(\.history, list) }
             let path = self.home + "/.acpmux/ledger/turns.jsonl", homes = self.codexHomes
             let turns = await Task.detached { Parse.ledger((try? String(contentsOfFile: path, encoding: .utf8)) ?? "") }.value
@@ -205,13 +313,20 @@ enum Choice: Equatable { case agent(String), sub(String, chat: String), past(Str
                 if new || first { self.recount(); _ = await self.digesting?.value }
                 if first, !part.isEmpty { self.remember() }
             }
-            first = false
+            if !self.history.isEmpty { first = false }
         }
         every({ self.period.isLive ? 20 : 3600 }) { self.recount() }
-        every({ 90 }) { if self.period.isLive, !self.past.isEmpty { self.remember() } }
-        every({ 0.7 }) { await self.readLogs() }
+        every({ 25 }) { if self.period.isLive, !self.memory.isEmpty { self.remember() } }
+        every({ self.places.isEmpty ? 2 : 10 }) {
+            guard let text = try? await source(["agents", "snapshot"]), let got = Parse.places(Data(text.utf8)) else { return }
+            self.shownIn = got.shown; self.set(\.places, got.places); self.settle()
+        }
+        every({ 60 }) { if let text = try? await source(["closed", "list", "--json"]), let got = Parse.closings(Data(text.utf8)) { self.closings = got } }
+        every({ self.pulls.isEmpty && self.pullNote == nil ? 5 : 180 }) { await self.readPulls() }
+        every({ 1 }) { await self.readScene() }
+        every({ 1 }) { await self.readLogs() }
         every({ 1.5 }) { await self.readOthers() }
-        every({ self.period.isLive && (!self.loaded || !self.working.isEmpty || !self.running.isEmpty) ? 1 : 15 }) { self.now = Date() }
+        every({ self.loaded ? 10 : 1 }) { self.now = Date() }
         var before = System.ticks(), lines = 0
         every({ 5 }) {
             if self.samples.isEmpty { self.samples = await self.store.load() }
@@ -232,6 +347,41 @@ enum Choice: Equatable { case agent(String), sub(String, chat: String), past(Str
 
     private func show(_ list: [Agent], _ limits: [Limit]) {
         set(\.agents, list); set(\.limits, limits); set(\.problem, nil); set(\.loaded, true)
+        settle()
+    }
+    private func settle() { set(\.homes, Tree.homes(agents, places: places, shown: shownIn)) }
+
+    /// Asks GitHub, through the person's own `gh`, for the pull requests of the repositories agents work in.
+    private func readPulls() async {
+        let links = agents.flatMap(\.pulls).compactMap(Pull.init(link:))
+        guard loaded else { return }
+        guard let gh else { set(\.pulls, links); return set(\.pullNote, "Install GitHub's gh command to see their state.") }
+        for folder in Set(agents.filter(active).map(\.folder)) where repos[folder] == nil && !folder.isEmpty && !asks(folder) {
+            repos[folder] = await Self.output("/usr/bin/git", ["-C", folder, "remote", "get-url", "origin"]).flatMap(Pull.repo(remote:)) ?? ""
+        }
+        let names = Set(repos.values.filter { !$0.isEmpty } + links.map(\.repo)).sorted().prefix(12)
+        var found: [Pull] = [], failed = 0
+        for repo in names {
+            let list = await Self.output(gh, ["pr", "list", "-R", repo, "--state", "all", "--limit", "30", "--json", "number,title,state,isDraft,url,headRefName,createdAt,updatedAt"]).flatMap { Pull.list(Data($0.utf8)) }
+            if let list { found += list } else { failed += 1 }
+        }
+        let known = Set(found.map(\.id))
+        set(\.pulls, found + links.filter { !known.contains($0.id) })
+        set(\.pullNote, failed == 0 ? "" : failed == names.count ? "GitHub did not answer. Is gh signed in?" : "\(Rules.plural(failed, "repository")) did not answer.".replacingOccurrences(of: "repositorys", with: "repositories"))
+    }
+    /// macOS asks before an app reads these; a branch name is not worth a question.
+    private func asks(_ folder: String) -> Bool { ["Documents", "Desktop", "Downloads"].contains { folder.hasPrefix("\(home)/\($0)") } }
+
+    /// What working agents do right now, for the view that moves.
+    private func readScene() async {
+        guard page == .motion, period.isLive, let source else { return }
+        for a in agents where a.state == .working || feeds[a.id] != nil && Date().timeIntervalSince(a.updated) < 15 {
+            let first = feeds[a.id] == nil
+            var reader = feeds[a.id] ?? EventReader()
+            guard let text = try? await source(["acp", "session", "tail", a.id] + (first ? ["-n", "200"] : ["--since", "\(reader.last)", "-n", "600"])) else { continue }
+            reader.feed(text); feeds[a.id] = reader
+            scene.live(reader.entries.suffix(80).compactMap { Beat($0, chat: a.agent) }, first: first)
+        }
     }
 
     // MARK: Logs
@@ -240,7 +390,7 @@ enum Choice: Equatable { case agent(String), sub(String, chat: String), past(Str
         var list = await logs.scan()
         for (id, reader) in others { list += Self.streams(reader, chat: agent(id: id)?.agent ?? id) }
         set(\.streams, list)
-        let shown = shown
+        refilter()
         if follow, period.isLive, let first = shown.first, first.id != selected { selected = first.id }
         if selected == nil || !shown.contains(where: { $0.id == selected }) { selected = shown.first?.id }
         set(\.logText, await text(selected))
@@ -265,19 +415,16 @@ enum Choice: Equatable { case agent(String), sub(String, chat: String), past(Str
         reader.entries.filter { $0.kind == .tool && !$0.command.isEmpty }.map { LogStream(entry: $0, chat: chat) }
     }
     func pick(_ id: Int) { follow = false; selected = id; Task { logText = await text(id) } }
-    func choose(_ agent: String?) { who = agent; selected = shown.first?.id; Task { await readLogs() } }
+    func choose(_ agent: String?) { who = agent; selected = nil; Task { await readLogs() } }
 
     // MARK: The chosen session
 
     func select(_ next: Choice?) {
         guard next != choice else { return }
-        choice = next; entries = []; reader?.cancel(); reading = false
-        guard let next else { return choose(nil) }
-        switch next {
-        case let .agent(id): choose(agent(id: id)?.agent)
-        case let .sub(_, chat): choose(agent(id: chat)?.agent)
-        case let .past(key): choose(history.first { $0.id == key }?.session)
-        }
+        choice = next; entries = []; reader?.cancel(); reading = false; who = nil; logsFollowChoice = true; follow = period.isLive
+        recount()
+        Task { await readLogs() }
+        guard let next else { return }
         read(next)
     }
     func select(session: String) {
@@ -291,6 +438,7 @@ enum Choice: Equatable { case agent(String), sub(String, chat: String), past(Str
             defer { if !Task.isCancelled { reading = false } }
             var chat: Agent?, file: PastChat?, sub: String?
             switch choice {
+            case .place: return
             case let .agent(id): chat = agent(id: id); file = history.first { $0.session == chat?.agent }
             case let .sub(id, parent): chat = agent(id: parent); file = history.first { $0.session == chat?.agent }; sub = id
             case let .past(key): file = history.first { $0.id == key }; chat = file.flatMap { agent(session: $0.session) }

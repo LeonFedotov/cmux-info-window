@@ -11,11 +11,12 @@ public struct Agent: Identifiable, Equatable, Sendable {
     public var id: String, agent: String, title: String, state: State, model: String?, effort: String?, folder: String
     public var branch: String?, step: String, since: Date?, updated: Date, last: String
     public var subagents = 0, background = 0, unread = false, context: Int? = nil, window: Int? = nil, pulls: [String] = [], link: String? = nil
-    public var harness = "claude", startedBy: String? = nil, forkedFrom: String? = nil, starter = "", created: Date? = nil, turns = 0, tokens: Int? = nil, subs: [Sub] = [], viewers = 0, ended: String? = nil
+    public var harness = "claude", startedBy: String? = nil, forkedFrom: String? = nil, starter = "", created: Date? = nil, turns = 0, tokens: Int? = nil, subs: [Sub] = [], viewers = 0, ended: String? = nil, place: String? = nil, servers: [String: Bool] = [:]
     public var family: Family { Family(model: model) }
     public var project: String { (folder as NSString).lastPathComponent }
 }
-public struct Limit: Identifiable, Equatable, Sendable { public var id: String, label: String, used: Double, resets: Date? }
+/// One usage window of an account, and the chats that run on that account.
+public struct Limit: Identifiable, Equatable, Sendable { public var id: String, label: String, used: Double, resets: Date?, chats: Set<String> = [] }
 public struct Git: Equatable, Sendable {
     public var branch: String?, changed = 0, ahead = 0, behind = 0
     public var summary: String { [changed > 0 ? "\(changed) changed" : nil, ahead > 0 ? "\(ahead) to push" : nil, behind > 0 ? "\(behind) behind" : nil].compactMap { $0 }.joined(separator: ", ") }
@@ -47,7 +48,9 @@ public enum Parse {
                 let used = (w["usedPercent"] as? NSNumber)?.doubleValue ?? 0, resets = date(w["resetsAt"]), id = w["id"] as? String ?? ""
                 if let resets, resets < now { continue }
                 let key = "\(family)/\(id)/\(resets.map { Int(($0.timeIntervalSince1970 / 600).rounded()) } ?? 0)"
-                if (limits[key]?.used ?? -1) < used { limits[key] = Limit(id: key, label: "\(family.capitalized) \(id)", used: used, resets: resets) }
+                var limit = limits[key] ?? Limit(id: key, label: "\(family.capitalized) \(id)", used: used, resets: resets)
+                limit.used = max(limit.used, used); limit.chats.insert(s["agentSessionId"] as? String ?? "")
+                limits[key] = limit
             }
             let updated = date(s["updatedAt"]) ?? .distantPast, working = s["indicator"] as? String == "working"
             let waiting = (s["pendingPermissions"] as? Int ?? 0) > 0 || !(s["waitingOn"] is NSNull? || s["waitingOn"] == nil) || date(s["inputSince"]) != nil
@@ -61,9 +64,10 @@ public enum Parse {
                 unread: s["unread"] as? Bool ?? false, context: stats?["contextTokens"] as? Int, window: stats?["contextWindow"] as? Int, pulls: s["pullRequests"] as? [String] ?? [], link: s["agent_link"] as? String,
                 harness: s["harness"] as? String ?? "", startedBy: by(s), forkedFrom: s["parentId"] as? String, starter: (s["createdBy"] as? [String: Any])?["kind"] as? String ?? "", created: date(s["createdAt"]), turns: s["turnCount"] as? Int ?? 0, tokens: stats?["tokens24h"] as? Int,
                 subs: (s["recentSubagents"] as? [[String: Any]] ?? []).compactMap { r in (r["id"] as? String).map { Sub(id: $0, title: Rules.line(r["title"] as? String), state: r["state"] as? String ?? "") } }, viewers: s["attached"] as? Int ?? 0,
-                ended: ((s["lastTurn"] as? [String: Any])?["status"] as? String).flatMap { $0 == "completed" ? nil : $0 }))
+                ended: ((s["lastTurn"] as? [String: Any])?["status"] as? String).flatMap { $0 == "completed" ? nil : $0 }, place: (s["createdBy"] as? [String: Any])?["workspace"] as? String,
+                servers: Dictionary((s["mcpServers"] as? [[String: Any]] ?? []).map { (($0["name"] as? String ?? "").replacingOccurrences(of: "claude.ai ", with: ""), $0["status"] as? String == "connected") }, uniquingKeysWith: { a, b in a || b })))
         }
-        return (agents.sorted { ($0.state.rawValue, $1.updated) < ($1.state.rawValue, $0.updated) }, Array(limits.values.sorted { $0.used > $1.used }.prefix(5)))
+        return (agents.sorted { ($0.state.rawValue, $1.updated) < ($1.state.rawValue, $0.updated) }, limits.values.sorted { $0.used > $1.used })
     }
 
     /// `cmux agent list --json`: the plainer status list, for a cmux that keeps the one above from this app.

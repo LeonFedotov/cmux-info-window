@@ -6,6 +6,10 @@ import SQLite3
 public struct Entry: Identifiable, Equatable, Sendable {
     public enum Kind: Sendable { case person, agent, thought, tool, note }
     public var id: String, kind: Kind, title = "", text = "", command = "", output = "", status = "", at: Date?, end: Date? = nil
+    /// What a tool call does, in the words every harness shares: execute, read, edit, search, fetch, agent, other.
+    public var sort = ""
+    /// The tool's own name, and which skill it loaded when it is the one that loads skills.
+    public var tool = "", detail = ""
     public init(id: String, kind: Kind, title: String = "", text: String = "", command: String = "", output: String = "", status: String = "", at: Date? = nil) {
         self.id = id; self.kind = kind; self.title = title; self.text = text; self.command = command; self.output = output; self.status = status; self.at = at
     }
@@ -63,6 +67,9 @@ public struct EventReader: Sendable {
             let input = u["rawInput"] as? [String: Any]
             if let t = u["title"] as? String { e.title = Rules.step(Rules.line(t)) }
             if let s = u["status"] as? String { e.status = s }
+            if e.tool.isEmpty { e.tool = ((u["_meta"] as? [String: Any])?["claude"] as? [String: Any])?["tool"] as? String ?? u["name"] as? String ?? (u["title"] as? String).flatMap { $0.hasPrefix("mcp__") ? $0 : nil } ?? "" }
+            if let skill = input?["skill"] as? String { e.detail = skill }
+            if let k = u["kind"] as? String { e.sort = ["delete": "edit", "move": "edit"][k] ?? k }
             if let c = input?["command"] as? String ?? (input?["command"] as? [String])?.joined(separator: " ") { e.command = String(Rules.mask(c).prefix(4000)) }
             if let more = ((u["_meta"] as? [String: Any])?["terminal_output_delta"] as? [String: Any])?["data"] as? String { e.output += Rules.mask(Rules.log(more)) }
             else {
@@ -134,9 +141,10 @@ public enum Transcript {
                 case "thinking": if let t = b["thinking"] as? String, !t.isEmpty { entries.append(Entry(id: id, kind: .thought, text: t, at: at)) }
                 case "tool_use":
                     let input = b["input"] as? [String: Any], name = b["name"] as? String ?? "Tool"
-                    let about = input?["description"] as? String ?? (input?["file_path"] as? String).map { "\(name) \(($0 as NSString).lastPathComponent)" } ?? Rules.step(name)
+                    let about = input?["description"] as? String ?? (input?["skill"] as? String).map { "Skill \($0)" } ?? (input?["file_path"] as? String).map { "\(name) \(($0 as NSString).lastPathComponent)" } ?? Rules.step(name)
                     tools[b["id"] as? String ?? id] = entries.count
                     entries.append(Entry(id: b["id"] as? String ?? id, kind: .tool, title: Self.name(Rules.line(about), input?["command"] as? String ?? ""), command: String(Rules.mask(input?["command"] as? String ?? "").prefix(4000)), status: "in_progress", at: at))
+                    entries[entries.count - 1].sort = Beat.sort(tool: name); entries[entries.count - 1].tool = name; entries[entries.count - 1].detail = input?["skill"] as? String ?? ""
                 case "tool_result":
                     if let j = tools[b["tool_use_id"] as? String ?? ""] { entries[j].output = output(text(b["content"])); entries[j].status = b["is_error"] as? Bool == true ? "failed" : "completed"; entries[j].end = at }
                 default: break
@@ -165,6 +173,7 @@ public enum Transcript {
                 tools[call] = entries.count
                 let plain = shell(command)
                 entries.append(Entry(id: call, kind: .tool, title: name(p["name"] as? String ?? "Command", plain), command: String(Rules.mask(plain).prefix(4000)), status: "in_progress", at: at))
+                entries[entries.count - 1].sort = Beat.sort(tool: p["name"] as? String ?? ""); entries[entries.count - 1].tool = p["name"] as? String ?? ""
             case "function_call_output", "custom_tool_call_output":
                 if let j = tools[call] { entries[j].output = output(printed(text(p["output"]))); entries[j].status = "completed"; entries[j].end = at }
             default: break
@@ -222,7 +231,7 @@ extension Parse {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let list = root["chats"] as? [[String: Any]] else { return nil }
         return list.compactMap { c in
             guard let key = c["key"] as? String, let session = c["sessionId"] as? String else { return nil }
-            let preview = Rules.mask(Rules.line(c["preview"] as? String)), title = Rules.line(c["displayName"] as? String ?? c["title"] as? String)
+            let preview = Rules.mask(Rules.replace(Rules.line(c["preview"] as? String), "^/?[a-z][a-z0-9]{0,9}>|<[^>]*$", "")), title = Rules.line(c["displayName"] as? String ?? c["title"] as? String)
             return PastChat(id: key, harness: c["harness"] as? String ?? "", session: session, title: title.isEmpty ? (preview.isEmpty ? "Untitled chat" : String(preview.prefix(80))) : title, folder: c["cwd"] as? String ?? "", preview: preview, messages: c["messageCount"] as? Int, created: date(c["createdMs"]), updated: date(c["updatedMs"]) ?? .distantPast, path: c["sourcePath"] as? String ?? "")
         }
     }
@@ -230,7 +239,7 @@ extension Parse {
 
 /// Who started whom.
 public struct TreeRow: Identifiable, Equatable, Sendable {
-    public enum Item: Equatable, Sendable { case agent(Agent), sub(Sub, chat: String), more(Int, chat: String) }
+    public enum Item: Equatable, Sendable { case place(Place, working: Int, waiting: Int, count: Int), agent(Agent), sub(Sub, chat: String), more(Int, chat: String) }
     public var id: String, depth: Int, item: Item, fork = false, children = 0, open = true
 }
 public enum Tree {

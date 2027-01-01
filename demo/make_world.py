@@ -41,6 +41,7 @@ COMMANDS = {
         ("Run the sync tests", "npm test -- sync", "PASS  test/sync/merge.test.ts\nPASS  test/sync/queue.test.ts\n\nTests: 41 passed, 41 total\nTime:  3.2 s\n"),
         ("Type check the app", "npx tsc --noEmit --diagnostics", "Files:        186\nLines:      24310\nErrors:         0\nTotal time: 2.41s\n"),
         ("Find every call to the old store", "grep -rn 'legacyStore' src", "src/notes/list.ts:18:  legacyStore.load()\nsrc/notes/edit.ts:42:  legacyStore.save(note)\n"),
+        ("Commit the merge rules", "git add -A && git commit -m 'Keep both edits'", "[feat/offline-sync 4f1c2aa] Keep both edits\n 2 files changed, 84 insertions(+), 11 deletions(-)\n"),
         ("Show what changed", "git diff --stat", " src/sync/queue.ts | 64 ++++++++++++++++\n src/sync/merge.ts | 31 +++++---\n 2 files changed, 84 insertions(+), 11 deletions(-)\n"),
     ],
     "tidepool": [
@@ -51,8 +52,25 @@ COMMANDS = {
     "bakery-site": [
         ("Build the site", "pnpm build", "vite building for production\n  dist/index.html   4.1 kB\n  dist/app.js      38.6 kB\nbuilt in 1.1 s\n"),
         ("Check the links", "pnpm run links", "checked 128 links, 0 broken\n"),
+        ("Publish the site", "npx wrangler pages deploy dist", "Deployment complete\n"),
     ],
 }
+
+
+SAYINGS = ["The tests pass. Next, the edge cases.", "Found it: the queue drops the second edit.", "That reads better now.", "Both versions are kept, newest first.", "I'll try this on a slow connection.", "One test fails. Looking at why.", "Ready for you to look at.", "The numbers match the last run."]
+
+# Tools beyond the shell, as the records name them: (tool, input, what came back).
+EXTRA = [
+    ("mcp__context7__query-docs", {"query": "indexeddb transactions"}, "3 pages"),
+    ("mcp__playwright__browser_navigate", {"url": "http://localhost:5173"}, "ok"),
+    ("mcp__linear__get_issue", {"id": "NOTE-12"}, "Offline edits are lost"),
+    ("Skill", {"skill": "testing:write-tests"}, "loaded"),
+    ("Skill", {"skill": "release-notes"}, "loaded"),
+    ("WebSearch", {"query": "three way merge text"}, "8 results"),
+    ("Edit", {"file_path": "src/sync/merge.ts"}, "ok"),
+    ("Read", {"file_path": "src/sync/queue.ts"}, "ok"),
+    ("Grep", {"pattern": "mergeBase"}, "4 matches"),
+]
 
 
 class Chat:
@@ -96,9 +114,14 @@ class Chat:
                         rows.append({"timestamp": iso(t), "type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": json.dumps({"cmd": command}), "call_id": call}})
                         rows.append({"timestamp": iso(t + 4), "type": "response_item", "payload": {"type": "function_call_output", "call_id": call, "output": output}})
                     continue
-                part = {"type": "tool_use", "id": call, "name": "Bash", "input": {"command": command, "description": name}} if step % 2 == 0 else {"type": "text", "text": "Next I'll check the result and move on."}
+                part = {"type": "tool_use", "id": call, "name": "Bash", "input": {"command": command, "description": name}} if step % 2 == 0 else {"type": "text", "text": random.choice(SAYINGS)}
+                if step % 4 == 1:
+                    tool, given, output = random.choice(EXTRA)
+                    part = {"type": "tool_use", "id": call, "name": tool, "input": given}
+                if step % 13 == 7:
+                    rows.append({"type": "user", "timestamp": iso(t - 2), "message": {"role": "user", "content": random.choice(["Looks good, keep going.", "Can you check that on a slow connection?", "Use the same words as the help page."])}})
                 rows.append({"type": "assistant", "timestamp": iso(t), "message": {"model": self.model, "id": f"msg_{self.agent[-4:]}{count}", "role": "assistant", "content": [part], "usage": {"output_tokens": tokens}}})
-                if step % 2 == 0:
+                if part["type"] == "tool_use":
                     rows.append({"type": "user", "timestamp": iso(t + random.randint(2, 30)), "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call, "content": output}]}})
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text("".join(line(r) for r in rows))
@@ -110,7 +133,7 @@ class Chat:
             "sessionId": self.id, "agentSessionId": self.agent, "title": self.title, "harness": self.tool, "family": self.more.get("family", self.tool), "model": self.model,
             "effort": self.more.get("effort", "high"), "cwd": str(self.folder), "gitBranch": self.branch, "indicator": "working" if working else "done",
             "turn": {"startedAt": ms(NOW - working[1]), "wchan": {"title": working[0]}} if working else None, "updatedAt": ms(NOW if working else self.last),
-            "pendingPermissions": self.more.get("asks", 0), "lastMessage": {"text": self.more.get("says", "")}, "createdAt": ms(min(b[0] for b in self.bursts)), "createdBy": {"kind": "person"},
+            "pendingPermissions": self.more.get("asks", 0), "lastMessage": {"text": self.more.get("says", "")}, "createdAt": ms(min(b[0] for b in self.bursts)), "createdBy": {"kind": "person", "workspace": self.project}, "mcpServers": [{"name": n, "status": "connected"} for n in ("context7", "playwright", "linear")],
             "startedBy": self.more.get("by"), "parentId": self.more.get("fork"), "turnCount": self.more.get("turns", 6), "recentSubagents": self.more.get("subs", []),
             "usageStats": {"contextTokens": self.more.get("context", 120_000), "contextWindow": self.more.get("window", 1_000_000), "tokens24h": self.more.get("tokens", 2_400_000)},
             "usageLimits": {"windows": self.more.get("limits", [])}, "pullRequests": self.more.get("pulls", []), "lastTurn": {"status": "completed"}, "agent_link": f"cmux://agent/{self.tool}/{self.agent}",
@@ -181,6 +204,7 @@ def main():
         folder.mkdir(parents=True, exist_ok=True)
         if not (folder / ".git").exists():
             subprocess.run(["git", "init", "-q", "-b", next((a.branch for a in AGENTS if a.project == project), "main"), str(folder)], check=True)
+            subprocess.run(["git", "-C", str(folder), "remote", "add", "origin", f"https://github.com/example/{project}.git"], check=True)
         for n in range({"fieldnotes": 5, "tidepool": 2}.get(project, 0)):
             (folder / f"edit-{n}.txt").write_text("demo\n")
     for chat in AGENTS + OTHERS:
@@ -189,6 +213,25 @@ def main():
     (DATA / "sessions.json").write_text(json.dumps({"sessions": [a.session() for a in AGENTS]}))
     (DATA / "chats.json").write_text(json.dumps({"chats": sorted((c.record() for c in AGENTS + OTHERS), key=lambda c: -c["updatedMs"])}))
     (DATA / "events.jsonl").write_text(conversation())
+    (DATA / "snapshot.json").write_text(json.dumps({"workspaces": [{"id": f"ws_{i}", "name": name, "index": i, "extra": {"key": key}} for i, (key, name) in enumerate([("fieldnotes", "Notes app"), ("tidepool", "Tide pool"), ("bakery-site", "Bakery site")])], "screens": [], "panes": [], "tabs": []}))
+    (DATA / "closed.json").write_text(json.dumps([{"closed_at_ms": str(ms(NOW - 3.6 * HOUR)), "members": [{"agent_session": {"harness": "claude", "session": AGENTS[4].id}}]}]))
+
+    def pull(repo, number, title, state, branch, hours, draft=False):
+        return {"number": number, "title": title, "state": state, "isDraft": draft, "url": f"https://github.com/example/{repo}/pull/{number}", "headRefName": branch, "createdAt": iso(NOW - hours * HOUR - DAY).replace(".000", ""), "updatedAt": iso(NOW - hours * HOUR).replace(".000", "")}
+
+    pulls = {
+        "fieldnotes": [pull("fieldnotes", 42, "Keep edits made offline", "OPEN", "feat/offline-sync", 0.4), pull("fieldnotes", 41, "Import notes from Markdown", "OPEN", "feat/importer", 5, True), pull("fieldnotes", 39, "Faster search in long notes", "MERGED", "feat/search", 30)],
+        "tidepool": [pull("tidepool", 9, "Correct the level sensor's drift", "OPEN", "fix/level-drift", 2), pull("tidepool", 8, "Try a second pump", "CLOSED", "feat/two-pumps", 52)],
+        "bakery-site": [pull("bakery-site", 17, "New opening hours page", "MERGED", "hours", 4)],
+    }
+    for repo, list_ in pulls.items():
+        (DATA / f"pulls-{repo}.json").write_text(json.dumps(list_))
+    gh = WORLD / "gh"
+    gh.write_text("""#!/bin/sh
+# Stands in for GitHub's gh: `gh pr list -R example/NAME ...` answers from an invented file.
+cat "$(cd "$(dirname "$0")" && pwd)/data/pulls-$(basename "$4").json"
+""")
+    gh.chmod(0o755)
 
     # A command that is running now, in the kind of file a running command writes to.
     call = {"type": "call-started", "timestamp": iso(NOW), "toolUseId": "call_live", "name": "Bash", "input": {"command": "npm test", "description": "Run the full test suite"}}
@@ -212,11 +255,13 @@ def main():
 
     stub = WORLD / "cmux"
     stub.write_text('''#!/bin/sh
-# Stands in for the cmux command: answers the three questions the Info window asks, from invented files.
+# Stands in for the cmux command: answers the questions the Info window asks, from invented files.
 DATA=$(cd "$(dirname "$0")" && pwd)/data
 case "$*" in
   "acp ls --json") cat "$DATA/sessions.json" ;;
   "acp chats list"*) cat "$DATA/chats.json" ;;
+  "agents snapshot") cat "$DATA/snapshot.json" ;;
+  "closed list --json") cat "$DATA/closed.json" ;;
   *--since*) ;;
   "acp session tail"*) cat "$DATA/events.jsonl" ;;
   *) exit 1 ;;
