@@ -7,7 +7,10 @@ See what every coding agent on your Mac is doing, and what it did, in one [cmux]
   <img src="docs/overview-light.png" alt="The Info window: a tree of agents on the left, a timeline and a token graph on the right, live command logs below, and usage limits beside them.">
 </picture>
 
-When several agents work at once, the questions are always the same. Which one needs me? What is that one running? Who started this? What happened last night? The Info window answers them on one screen, and it reads quietly: it never types into a session or changes one.
+When several agents work at once, the questions are always the same. Which one needs me? What is that one running? Who started this? What happened last night? The Info window answers them on one screen, and it only watches: it never types into a session.
+
+> [!IMPORTANT]
+> This is the `explore` branch: a pre-release for trying ideas. It changes often and can break.
 
 > [!NOTE]
 > This is an independent project, not made or endorsed by the cmux team. The projects, agents and logs in the pictures are invented.
@@ -20,10 +23,18 @@ When several agents work at once, the questions are always the same. Which one n
 - **Graphs.** Who worked when and tokens written by model, on one time axis, and processor, memory and log rate.
 - **Pull requests** of the repositories your agents work in: open, draft, merged or closed.
 - **Tools.** The MCP servers, plugins, skills and programs in use. Click one to see where.
+- **Files made.** Pictures, video, tables, data, 3D models and drawings your agents created. Hover for a quick look; click to open one in a pane on the right; right-click for your editor, Finder or a copy.
 - **Usage** by model, and your accounts' limits.
 - **History.** Every past chat on the Mac, with search.
 
-Choose an agent or a workspace, and all of it shows only that.
+Choose an agent or a workspace, and all of it shows only that. Right-click one to rename it. The panels scroll sideways when they don't fit.
+
+**In words** says the whole state in plain sentences instead, for when you have lost track of the day, the place and the work. Behind it, and behind the clock, is the sky outside: the sun stands where it really is. The place comes from your time zone; to correct it, write `{"name": "Athens", "latitude": 37.98, "longitude": 23.73}` to `~/Library/Application Support/InfoWindow/place.json`.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/words-dark.png">
+  <img src="docs/words-light.png" alt="The top bar in words, over a daytime sky: the time, the place, where the sun is, which agents work and wait, and how busy the Mac is.">
+</picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/workspace-dark.png">
@@ -114,10 +125,10 @@ flowchart LR
 ```
 
 - **Your work stays on your Mac.** The one thing the app asks the network is the state of pull requests, through your own signed-in `gh` command, for the repositories your agents work in. Without `gh` it asks nothing. (`build.sh` fetches the SDK.)
-- **It asks cmux for the `see` level only**, which cannot type into terminals or chats or change anything.
+- **It asks cmux for the `control` level.** That level could type into terminals. The app uses it only from your own clicks: to open a preview beside itself, and to rename a session or workspace. To use the app without those, set `ACCESS=see` in `build.sh`.
 - **It does read your chats.** That is how it names commands and shows past ones, so treat the pane like the chats themselves, above all on a shared screen.
 - **It hides what looks like a password, key or token** in logs. That is a guard, not a guarantee.
-- **It writes one file**, `~/Library/Application Support/InfoWindow/samples.csv`: processor, memory and log rate for 30 days. Nothing else on a Mac keeps those.
+- **It writes one file of its own**, `~/Library/Application Support/InfoWindow/samples.csv`: processor, memory and log rate for 30 days. Nothing else on a Mac keeps those.
 
 ## Which tools it understands
 
@@ -157,9 +168,14 @@ demo/picture.sh       # draws the pictures above from an invented world, after .
 
 `demo/make_world.py` writes that world: made-up agents, chats and logs in the real formats, and a stand-in `cmux` command. Use it for pictures in issues and pull requests, so nobody's real work ends up in them.
 
+## Viewers
+
+cmux shows pictures, video, sound, PDF, pages and text by itself. The rest opens in a self-contained page built from [Tabulator](https://tabulator.info) and [Papa Parse](https://www.papaparse.com) (CSV, TSV), [vanilla-jsoneditor](https://github.com/josdejong/svelte-jsoneditor) and [bson](https://github.com/mongodb/js-bson) (JSON, JSON Lines, BSON), [three.js](https://threejs.org) (STL, 3MF) and [dxf-viewer](https://github.com/vagran/dxf-viewer) (DXF). Such a page holds the file and may load nothing else. `npm ci && npm run build` in `Viewers` makes them again from their published packages. The licence of every package inside is in [`Viewers/LICENCES.txt`](Viewers/LICENCES.txt).
+
 ## Limits
 
 - Built and used on one Mac, with a nightly build of cmux 2.0. The records it reads belong to other tools and can change without notice.
+- A file counts as made by a session when a command named it and it changed at that moment, so some are missed.
 - A publish is recognised by its command (`npm publish`, `wrangler deploy`, `deploy.sh` and the like), so one done another way is missed.
 - Motion draws up to 24 pictures a second and uses a quarter of a processor core while it is open.
 - Short commands can finish before the pane sees them live. They show up later, from the chat's record.

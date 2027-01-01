@@ -4,7 +4,9 @@ import Foundation
 /// A cmux workspace.
 public struct Place: Identifiable, Equatable, Sendable {
     public var id: String, name: String, index: Int
-    public init(id: String, name: String, index: Int) { self.id = id; self.name = name; self.index = index }
+    /// What the cmux command calls it.
+    public var ref = ""
+    public init(id: String, name: String, index: Int, ref: String = "") { self.id = id; self.name = name; self.index = index; self.ref = ref }
     /// Where agents go whose workspace is closed or was never known.
     public static let none = Place(id: "", name: "No open workspace", index: .max)
 }
@@ -18,7 +20,7 @@ extension Parse {
             guard let id = w["id"] as? String else { return nil }
             let key = (w["extra"] as? [String: Any])?["key"] as? String ?? id
             keys[id] = key
-            return Place(id: key, name: Rules.line(w["name"] as? String), index: w["index"] as? Int ?? i)
+            return Place(id: key, name: Rules.line(w["name"] as? String), index: w["index"] as? Int ?? i, ref: id)
         }
         let screens = Dictionary(rows("screens").map { ($0["id"] as? String ?? "", $0["workspace_id"] as? String ?? "") }, uniquingKeysWith: { a, _ in a })
         let panes = Dictionary(rows("panes").map { ($0["id"] as? String ?? "", $0["screen_id"] as? String ?? "") }, uniquingKeysWith: { a, _ in a })

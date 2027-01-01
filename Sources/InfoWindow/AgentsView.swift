@@ -1,40 +1,45 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import AppKit
 import InfoCore
 import SwiftUI
 
+/// One list: what runs, by workspace, then every earlier chat as far back as the records go.
 struct AgentsCard: View {
     @ObservedObject var model: Model
     @Environment(\.look) var look
+    @State private var count = 40
+    func icon(_ name: String, _ label: String, _ action: @escaping () -> Void) -> some View { Button(action: action) { Image(systemName: name).font(look.font(0.9)).foregroundStyle(look.ink2).frame(width: look.u * 1.7, height: look.u * 1.5).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(label).hint(model) { _ in label } }
     var body: some View {
         Card {
-            HStack(spacing: look.u * 0.4) {
-                Toggling(title: "Agents", on: Binding(get: { !model.showsHistory }, set: { _ in model.showsHistory = false }))
-                Toggling(title: "History", on: Binding(get: { model.showsHistory }, set: { _ in model.showsHistory = true }))
-                Spacer()
-                if !model.showsHistory, !model.places.isEmpty { Toggling(title: "By workspace", on: $model.byPlace) }
-                if model.showsHistory {
-                    Picker("Tool", selection: $model.harness) { Text("All tools").tag(String?.none); ForEach(Array(Set(model.history.map { Rules.harness($0.harness) })).sorted(), id: \.self) { Text($0).tag(String?.some($0)) } }.labelsHidden().pickerStyle(.menu).fixedSize()
-                    SearchField(prompt: "Search chats", text: $model.search).frame(width: look.u * 13)
-                }
+            HStack(spacing: look.u * 0.3) {
+                Heading(text: "Agents"); Spacer(minLength: 4)
+                SearchField(prompt: "Search every chat", text: $model.search).frame(maxWidth: look.u * 15)
+                icon("rectangle.expand.vertical", "Open all folds") { model.foldAll(open: true) }
+                icon("rectangle.compress.vertical", "Close all folds") { model.foldAll(open: false) }
+                Menu {
+                    Picker("Group", selection: $model.byPlace) { Text("Group by workspace").tag(true); Text("Group by who started whom").tag(false) }.pickerStyle(.inline)
+                    Picker("Earlier chats", selection: $model.harness) { Text("Earlier chats: all tools").tag(String?.none); ForEach(Array(Set(model.history.map { Rules.harness($0.harness) })).sorted(), id: \.self) { Text("Earlier chats: \($0)").tag(String?.some($0)) } }.pickerStyle(.inline)
+                    Button("Folds follow what is active") { model.folds = [:]; model.everyFold = nil }
+                } label: { Image(systemName: "line.3.horizontal.decrease").foregroundStyle(look.ink2) }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("List options")
             }
-            if model.showsHistory { list } else { tree }
+            if let name = model.scopeName { // the filter on everything lives here, where it was chosen
+                HStack(spacing: look.u * 0.5) {
+                    Image(systemName: "line.3.horizontal.decrease.circle.fill").foregroundStyle(look.accent)
+                    Text("Everything shows only \(name)").lineLimit(1); Spacer(minLength: 4)
+                    Button { model.select(nil) } label: { Text("Show all").underline() }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
+                }.font(look.font(0.9)).padding(.horizontal, look.u * 0.7).padding(.vertical, look.u * 0.35).background(look.accent.opacity(0.16), in: RoundedRectangle(cornerRadius: look.u * 0.5))
+            }
+            let rows = model.search.isEmpty ? model.tree : [], chats = model.earlierChats
+            ScrollView { LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(rows) { TreeRowView(model: model, row: $0) }
+                if !chats.isEmpty { Text(model.search.isEmpty ? "Earlier" : "Found \(chats.count)").font(look.font(0.85, .semibold)).foregroundStyle(look.ink2).padding(.top, look.u * 0.9).padding(.leading, look.u * 0.5) }
+                ForEach(Array(chats.prefix(count).enumerated()), id: \.element.id) { i, c in
+                    if i == 0 || !Calendar.current.isDate(c.updated, inSameDayAs: chats[i - 1].updated) { Text(Calendar.current.isDateInToday(c.updated) ? "Today" : c.updated.formatted(.dateTime.weekday(.wide).day().month(.wide))).font(look.font(0.82)).foregroundStyle(look.ink2).padding(.top, look.u * 0.6).padding(.leading, look.u * 0.5) }
+                    chatRow(c).onAppear { if i >= min(count, chats.count) - 8, count < chats.count { count += 40 }; model.reached(c.updated) }
+                }
+                if rows.isEmpty, chats.isEmpty { Text(!model.loaded ? "Loading" : "Nothing in this period.").foregroundStyle(look.ink2) }
+            }.padding(.trailing, look.u * 0.6) }
         }
-    }
-    var tree: some View {
-        let rows = model.tree, others = model.elsewhere
-        return ScrollView { LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(rows) { TreeRowView(model: model, row: $0) }
-            if !others.isEmpty { Text("Not open in cmux").font(look.font(0.85, .semibold)).foregroundStyle(look.ink2).padding(.top, look.u * 0.9).padding(.leading, look.u * 1.7).padding(.bottom, look.u * 0.2) }
-            ForEach(others) { chatRow($0).padding(.leading, look.u * 1.2) }
-            if rows.isEmpty, others.isEmpty { Text(!model.loaded ? "Loading" : "No agent was active in this period.").foregroundStyle(look.ink2) }
-        }.padding(.trailing, look.u * 0.6) }
-    }
-    var list: some View {
-        let chats = model.pastShown
-        return ScrollView { LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(chats) { chatRow($0) }
-            if chats.isEmpty { Text(model.history.isEmpty ? "Loading" : "No chats match.").foregroundStyle(look.ink2) }
-        }.padding(.trailing, look.u * 0.6) }
     }
     @ViewBuilder func chatRow(_ c: PastChat) -> some View {
                 let open = model.isOpen(c), agent = model.agent(session: c.session)
@@ -76,20 +81,24 @@ struct TreeRowView: View {
             Group {
                 if case .place = row.item { chevron }
                 else if case .agent = row.item, row.children > 0 {
-                    Button { if row.open { model.closed.insert(row.id) } else { model.closed.remove(row.id) } } label: { Image(systemName: row.open ? "chevron.down" : "chevron.right").font(look.font(0.7, .semibold)).foregroundStyle(look.ink2).frame(width: look.u * 1.2, height: look.u * 1.4).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(row.open ? "Hide what it started" : "Show what it started")
+                    Button { model.fold(row.id, open: !row.open) } label: { Image(systemName: row.open ? "chevron.down" : "chevron.right").font(look.font(0.7, .semibold)).foregroundStyle(look.ink2).frame(width: look.u * 1.2, height: look.u * 1.4).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(row.open ? "Hide what it started" : "Show what it started")
                 } else { Color.clear.frame(width: look.u * 1.2, height: 1) }
             }.padding(.top, look.u * 0.4)
             switch row.item {
             case let .place(p, working, waiting, count): RowButton(chosen: model.choice == .place(p.id)) { model.select(model.choice == .place(p.id) ? nil : .place(p.id)) } content: {
                 HStack(spacing: look.u * 0.5) {
                     Image(systemName: p == .none ? "rectangle.dashed" : "rectangle.stack").foregroundStyle(look.ink2)
-                    Text(p.name).font(look.font(1, .semibold)).lineLimit(1); Spacer(minLength: 4)
+                    if model.renaming == "place/\(p.id)" { RenameField(name: p.name) { model.rename(p, to: $0) } cancel: { model.renaming = nil } } else { Text(p.name).font(look.font(1, .semibold)).lineLimit(1) }; Spacer(minLength: 4)
                     if waiting > 0 { Dot(color: look.warning); Text("\(waiting) waiting") }
                     if working > 0 { Dot(color: look.good); Text("\(working) working") }
                     Text(Rules.plural(count, "agent")).foregroundStyle(look.ink2)
                 }.font(look.font(0.85)).lineLimit(1)
+            }.contextMenu {
+                if p != .none { Button("Rename workspace…") { model.renaming = "place/\(p.id)" } }
+                Button("Show only this") { model.select(.place(p.id)) }
+                Button(row.open ? "Close fold" : "Open fold") { model.fold(row.id, open: !row.open) }
             }
-            case let .agent(a): RowButton(chosen: model.choice == .agent(a.id)) { model.select(model.choice == .agent(a.id) ? nil : .agent(a.id)) } content: { AgentRow(model: model, agent: a, fork: row.fork) }
+            case let .agent(a): RowButton(chosen: model.choice == .agent(a.id)) { model.select(model.choice == .agent(a.id) ? nil : .agent(a.id)) } content: { AgentRow(model: model, agent: a, fork: row.fork) }.contextMenu { AgentMenu(model: model, agent: a) }
             case let .sub(s, chat): RowButton(chosen: model.choice == .sub(s.id, chat: chat)) { model.select(.sub(s.id, chat: chat)) } content: {
                 HStack(spacing: look.u * 0.6) { Dot(color: s.running && model.period.isLive ? look.good : nil); Text(s.title.isEmpty ? "Subagent" : s.title).lineLimit(1); Spacer(minLength: 4); Text(!model.period.isLive ? "Subagent" : s.running ? "Subagent, running" : "Subagent, \(s.state)").font(look.font(0.85)).foregroundStyle(look.ink2).fixedSize() }
             }
@@ -100,7 +109,7 @@ struct TreeRowView: View {
 }
 extension TreeRowView {
     var chevron: some View {
-        Button { if row.open { model.closed.insert(row.id) } else { model.closed.remove(row.id) } } label: { Image(systemName: row.open ? "chevron.down" : "chevron.right").font(look.font(0.7, .semibold)).foregroundStyle(look.ink2).frame(width: look.u * 1.2, height: look.u * 1.4).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(row.open ? "Hide its agents" : "Show its agents")
+        Button { model.fold(row.id, open: !row.open) } label: { Image(systemName: row.open ? "chevron.down" : "chevron.right").font(look.font(0.7, .semibold)).foregroundStyle(look.ink2).frame(width: look.u * 1.2, height: look.u * 1.4).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(row.open ? "Hide its agents" : "Show its agents")
     }
 }
 struct AgentRow: View {
@@ -113,7 +122,7 @@ struct AgentRow: View {
             HStack(spacing: look.u * 0.6) {
                 Dot(color: !live ? nil : agent.state == .working ? look.good : agent.state == .input ? look.warning : agent.state == .failed ? look.critical : nil)
                 MarkView(model: agent.model, harness: agent.harness)
-                Text(agent.title).font(look.font(busy ? 1.1 : 1, busy ? .semibold : .medium)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                Group { if model.renaming == agent.id { RenameField(name: agent.title) { model.rename(agent, to: $0) } cancel: { model.renaming = nil } } else { Text(agent.title).font(look.font(busy ? 1.1 : 1, busy ? .semibold : .medium)).lineLimit(1) } }.frame(maxWidth: .infinity, alignment: .leading)
                 Group { if live, agent.state == .working, let since = agent.since { Ticking(since: since) } else { Text(status(live)) } }.foregroundStyle(look.ink2).monospacedDigit().lineLimit(1).fixedSize()
             }
             if busy { Text([agent.step, agent.last, "Thinking"].first { !$0.isEmpty }!).lineLimit(1) }
@@ -136,6 +145,26 @@ struct AgentRow: View {
         case .idle: return Rules.ago(model.now.timeIntervalSince(agent.updated))
         }
     }
+}
+struct AgentMenu: View {
+    let model: Model, agent: Agent
+    var body: some View {
+        if let link = agent.link.flatMap(URL.init(string:)) { Button("Open chat") { model.open(link) } }
+        Button("Rename session…") { model.renaming = agent.id }
+        Button("Show only this") { model.select(.agent(agent.id)) }
+        Divider()
+        Button("Show folder in Finder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: agent.folder) }
+        Button("Copy folder path") { model.copy(agent.folder) }
+        Button("Copy session id") { model.copy(agent.agent) }
+        if let pull = agent.pulls.last, let url = URL(string: pull) { Button("Open latest pull request") { model.open(url) } }
+    }
+}
+struct RenameField: View {
+    @State var name: String
+    let done: (String) -> Void, cancel: () -> Void
+    @FocusState private var focused: Bool
+    init(name: String, done: @escaping (String) -> Void, cancel: @escaping () -> Void) { _name = State(initialValue: name); self.done = done; self.cancel = cancel }
+    var body: some View { TextField("Name", text: $name).textFieldStyle(.roundedBorder).focused($focused).onAppear { focused = true }.onSubmit { done(name) }.onExitCommand(perform: cancel).accessibilityIdentifier("rename") }
 }
 struct ContextMeter: View {
     let agent: Agent, model: Model

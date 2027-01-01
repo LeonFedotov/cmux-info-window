@@ -27,9 +27,21 @@ enum Page { case overview, motion }
     @Published private(set) var period = Period.live(86400)
     @Published private(set) var earlier: [Period] = []
     // Agents and history.
-    @Published var closed: Set<String> = []
+    /// Folds the person set; anything else opens by itself while something in it is going on.
+    @Published var folds: [String: Bool] = [:]
+    @Published var everyFold: Bool?
+    @Published var renaming: String?
+    @Published var made: [MadeFile] = []
+    @Published var madeKind: MadeFile.Kind?
+    @Published var peek: (file: MadeFile, at: CGPoint)?
+    @Published var cores: [Double] = []
+    @Published var net: [(down: Double, up: Double)] = []
+    @Published var ram: (used: Double, all: Double) = (0, 1)
+    @Published var notice: String?
+    @Published var tells = UserDefaults.standard.bool(forKey: "tells") { didSet { UserDefaults.standard.set(tells, forKey: "tells") } }
+    /// How far back the list has been scrolled; the graphs reach there with it.
+    private var base: Period?
     @Published var finished: Set<String> = []
-    @Published var showsHistory = false
     @Published var places: [Place] = []
     @Published var homes: [String: String] = [:]
     @Published var byPlace = true
@@ -80,7 +92,17 @@ enum Page { case overview, motion }
     func agent(session: String) -> Agent? { agents.first { $0.agent == session } }
     func agent(id: String) -> Agent? { agents.first { $0.id == id } }
     func title(_ session: String?) -> String? { session.flatMap { s in agent(session: s)?.title ?? history.first { $0.session == s }?.title } }
+    var closed: Set<String> {
+        func live(_ a: Agent) -> Bool { a.state != .idle || a.subs.contains(where: \.running) }
+        var ids: Set<String> = [], busy: Set<String> = []
+        for a in agents where live(a) { busy.insert("place/\(homes[a.id] ?? "")"); var up: String? = a.id, n = 0; while let id = up, n < 20 { busy.insert(id); up = agent(id: id)?.startedBy ?? agent(id: id)?.forkedFrom; n += 1 } }
+        for id in Set(homes.values).map({ "place/\($0)" }) + agents.map(\.id) where !(folds[id] ?? everyFold ?? busy.contains(id)) { ids.insert(id) }
+        return ids
+    }
+    func fold(_ id: String, open: Bool) { folds[id] = open }
+    func foldAll(open: Bool) { folds = [:]; everyFold = open }
     func active(_ a: Agent) -> Bool {
+        if let base { return a.state != .idle || now.timeIntervalSince(a.updated) < base.length }
         if digest.minutes[a.agent] != nil || digest.minutes[a.id] != nil { return true }
         guard period.isLive else { return false }
         return a.state != .idle || a.subs.contains(where: \.running) || (digest.bars.isEmpty && now.timeIntervalSince(a.updated) < 2 * 86400)
@@ -135,10 +157,85 @@ enum Page { case overview, motion }
         if !period.isLive { list = list.filter { ($0.created ?? .distantPast) <= w.to && ($0.updated ?? .distantFuture) >= w.from } }
         return list.sorted { (order[$0.state]!, $1.updated ?? .distantPast) < (order[$1.state]!, $0.updated ?? .distantPast) }
     }
+    var madeShown: [MadeFile] { let w = window; return made.filter { f in (scope == nil || !f.chats.isDisjoint(with: scope!)) && f.at >= w.from && (madeKind == nil ? f.kind != .code : f.kind == madeKind) } }
+
+    // MARK: Doing things in cmux, each from a click
+
+    private func say(_ text: String) { notice = text; Task { try? await Task.sleep(for: .seconds(6)); if notice == text { notice = nil } } }
+    private func run(_ arguments: [String]) async -> String? {
+        guard let source else { return nil }
+        do { return try await source(arguments) } catch { say("cmux did not do that: \(error.localizedDescription)"); return nil }
+    }
+    func rename(_ a: Agent, to name: String) {
+        renaming = nil
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != a.title else { return }
+        names[a.agent] = name; UserDefaults.standard.set(names, forKey: "names") // the title shows here even where the tool keeps its own
+        agents = named(agents)
+        Task { _ = await run(["acp", "session", "rename", a.id, name]) }
+    }
+    func rename(_ p: Place, to name: String) {
+        renaming = nil
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != p.name, !p.ref.isEmpty else { return }
+        Task { if await run(["workspace", p.ref, "rename", name]) != nil, let i = places.firstIndex(where: { $0.id == p.id }) { places[i].name = name } }
+    }
+    private var names = UserDefaults.standard.dictionary(forKey: "names") as? [String: String] ?? [:]
+    private func named(_ list: [Agent]) -> [Agent] { list.map { a in var a = a; if let n = names[a.agent] { a.title = n }; return a } }
+
+    /// Opens a file in the pane on the right of this one: the same pane each time, made when there is none.
+    func preview(_ file: MadeFile) {
+        peek = nil
+        Task {
+            // cmux's browser tab shows pictures, video, sound, PDF and pages by itself.
+            let plain = [.image, .video, .audio, .page].contains(file.kind) || file.name.lowercased().hasSuffix(".pdf")
+            let page = plain ? URL(fileURLWithPath: file.id) : await Viewer.page(for: file)
+            guard let pane = await sidePane() else { return say("The preview could not open beside this pane. cmux may need to allow it: choose Use This Build.") }
+            if let page { _ = await run(["tab", "create", "browser", "--pane", pane, "--url", page.absoluteString, "--name", file.name]) }
+            else { _ = await run(["file", "open", "--target", pane, "--path", file.id]) }
+            if let spare { self.spare = nil; _ = await run(["tab", spare, "close"]) }
+        }
+    }
+    private var side: String?, spare: String?
+    private func sidePane() async -> String? {
+        struct Tab: Decodable { var store_tab: String?, pid: Int? }
+        struct State: Decodable { var tabs: [String: Tab] }
+        struct Shot: Decodable { struct T: Decodable { var id: String, pane_id: String }; struct P: Decodable { var id: String }; var tabs: [T], panes: [P] }
+        struct Made: Decodable { struct V: Decodable { var pane_id: String?, tab_id: String? }; var value: V }
+        guard let text = await run(["agents", "snapshot"]), let shot = try? JSONDecoder().decode(Shot.self, from: Data(text.utf8)) else { return nil }
+        if let side, shot.panes.contains(where: { $0.id == side }) { return side }
+        guard let own = await run(["--json", "helper", "state"]), let state = try? JSONDecoder().decode(State.self, from: Data(own.utf8)),
+              let tab = state.tabs.values.first(where: { $0.pid == Int(getpid()) })?.store_tab, let pane = shot.tabs.first(where: { $0.id == tab })?.pane_id,
+              let split = await run(["--json", "pane", pane, "split", "--right"]), let made = try? JSONDecoder().decode(Made.self, from: Data(split.utf8)) else { return nil }
+        side = made.value.pane_id; spare = made.value.tab_id // the new pane starts with a terminal, which goes once the file is there
+        return side
+    }
+
     var limitsShown: [Limit] { scope.map { s in limits.filter { !$0.chats.isDisjoint(with: s) } } ?? Array(limits.prefix(5)) }
     /// All recorded time, as a period that slides with now.
     var longest: TimeInterval { max(86400, now.timeIntervalSince(digest.earliest ?? now - 2_592_000)) }
     var isLongest: Bool { period.isLive && period.length > 2_592_000 }
+    /// Every past chat below the agents, newest first. A fixed period keeps to itself.
+    var earlierChats: [PastChat] {
+        let words = search.lowercased().split(separator: " "), w = window, inTree = Set(agents.filter { search.isEmpty && active($0) }.map(\.agent))
+        return history.filter { c in
+            !inTree.contains(c.session) && (harness == nil || Rules.harness(c.harness) == harness) && (period.isLive || digest.minutes[c.session] != nil || (c.updated >= w.from && (c.created ?? c.updated) <= w.to))
+                && words.allSatisfy { "\(name(c)) \(c.folder) \(c.preview)".lowercased().contains($0) }
+        }
+    }
+    /// The list was scrolled to a chat this old: the graphs reach back to it too.
+    func reached(_ date: Date) {
+        guard period.isLive, search.isEmpty, choice == nil, date < window.from else { return }
+        stretching?.cancel()
+        stretching = Task { try? await Task.sleep(for: .seconds(0.6)); guard !Task.isCancelled, period.isLive else { return }
+            if base == nil { base = period }
+            let day = 86400.0, next = Period.live((ceil(now.timeIntervalSince(date) / day) + 1) * day)
+            if next.length > period.length { period = next; now = Date(); changed(keepsList: true) }
+        }
+    }
+    private var stretching: Task<Void, Never>?
+    var isStretched: Bool { base != nil }
+
     /// Chats that worked in this period but are not open in cmux: a terminal's, the Codex app's, closed ones.
     var elsewhere: [PastChat] { history.filter { digest.minutes[$0.session] != nil && !isOpen($0) } }
     var activeCount: Int { digest.minutes.count }
@@ -176,12 +273,13 @@ enum Page { case overview, motion }
     // MARK: The period
 
     func show(_ next: Period) {
-        guard next != period else { return }
+        guard next != period || base != nil else { return }
+        base = nil
         earlier = (earlier + [period]).suffix(20); period = next; now = Date(); follow = next.isLive
         changed()
     }
-    func back() { guard let last = earlier.popLast() else { return }; period = last; now = Date(); follow = last.isLive; changed() }
-    private func changed() {
+    func back() { guard let last = earlier.popLast() else { return }; base = nil; period = last; now = Date(); follow = last.isLive; changed() }
+    private func changed(keepsList: Bool = false) {
         past = []; pastText = [:]; uses = []; marks = []; memory = [:]
         recount(); remember()
         if let choice { read(choice) }
@@ -255,6 +353,13 @@ enum Page { case overview, motion }
             return (streams, text, uses, marks, beats.sorted { $0.at < $1.at })
         }.value
         guard !Task.isCancelled else { return }
+        let places = known.mapValues(\.folder), allEntries = all
+        let made = await Task.detached(priority: .utility) { () -> [MadeFile] in
+            var all: [String: MadeFile] = [:]
+            for (chat, entries) in allEntries { for f in MadeFile.made(entries, chat: chat, folder: places[chat] ?? "") { if all[f.id] != nil { all[f.id]!.chats.formUnion(f.chats) } else { all[f.id] = f } } }
+            return all.values.sorted { $0.at > $1.at }
+        }.value
+        set(\.made, made)
         pastText = text; set(\.past, streams); set(\.uses, uses); set(\.marks, marks); scene.replay(beats)
         await readLogs()
     }
@@ -327,13 +432,17 @@ enum Page { case overview, motion }
         every({ 1 }) { await self.readLogs() }
         every({ 1.5 }) { await self.readOthers() }
         every({ self.loaded ? 10 : 1 }) { self.now = Date() }
-        var before = System.ticks(), lines = 0
+        var before = System.ticks(), lines = 0, lastFlow: (down: Double, up: Double)?
         every({ 5 }) {
             if self.samples.isEmpty { self.samples = await self.store.load() }
             let ticks = System.ticks(), total = await self.logs.total
             let sample = Sample(at: Date(), cpu: System.busy(before, ticks), memory: System.memory(), lines: Double(total - lines) * 12) // a minute's worth
             before = ticks; lines = total
             self.samples.append(sample)
+            self.set(\.cores, System.cores()); self.ram = System.ram()
+            let flow = System.network()
+            if let old = lastFlow { self.net = Array((self.net + [(down: max(0, flow.down - old.down) / 5, up: max(0, flow.up - old.up) / 5)]).suffix(60)) }
+            lastFlow = flow
             if self.samples.count > 600_000 { self.samples.removeFirst(100_000) }
             // A line every 15 seconds is plenty for the past.
             if self.keepsSamples, self.samples.count % 3 == 0 {
@@ -346,7 +455,7 @@ enum Page { case overview, motion }
     func stop() { (tasks + [reader, digesting, remembering].compactMap { $0 }).forEach { $0.cancel() }; tasks = []; Task { await logs.stop() } }
 
     private func show(_ list: [Agent], _ limits: [Limit]) {
-        set(\.agents, list); set(\.limits, limits); set(\.problem, nil); set(\.loaded, true)
+        set(\.agents, named(list)); set(\.limits, limits); set(\.problem, nil); set(\.loaded, true)
         settle()
     }
     private func settle() { set(\.homes, Tree.homes(agents, places: places, shown: shownIn)) }
@@ -509,6 +618,42 @@ enum Page { case overview, motion }
 struct SourceRefused: Error {}
 
 enum System {
+    private static var coreTicks: [[Double]] = []
+    /// How busy each core was since the last time this was asked.
+    @MainActor static func cores() -> [Double] {
+        var n: natural_t = 0, info: processor_info_array_t?, size: mach_msg_type_number_t = 0
+        guard host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &n, &info, &size) == KERN_SUCCESS, let info else { return [] }
+        defer { vm_deallocate(mach_task_self_, vm_address_t(UInt(bitPattern: info)), vm_size_t(size) * vm_size_t(MemoryLayout<integer_t>.stride)) }
+        let now = (0..<Int(n)).map { i in (0..<4).map { Double(UInt32(bitPattern: info[i * 4 + $0])) } }, old = coreTicks
+        coreTicks = now
+        return now.indices.map { old.indices.contains($0) ? busy(old[$0], now[$0]) : 0 }
+    }
+    static func ram() -> (used: Double, all: Double) {
+        var v = vm_statistics64(), count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.stride / MemoryLayout<integer_t>.stride)
+        let ok = withUnsafeMutablePointer(to: &v) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count) } }
+        return (ok == KERN_SUCCESS ? Double(UInt64(v.internal_page_count) - UInt64(min(v.internal_page_count, v.purgeable_count)) + UInt64(v.wire_count) + UInt64(v.compressor_page_count)) * Double(vm_kernel_page_size) : 0, Double(ProcessInfo.processInfo.physicalMemory))
+    }
+    /// Bytes in and out of the Mac's own network ports since it started, from the kernel's 64-bit counters.
+    static func network() -> (down: Double, up: Double) {
+        var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0], size = 0, down = 0.0, up = 0.0
+        guard sysctl(&mib, 6, nil, &size, nil, 0) == 0 else { return (0, 0) }
+        var data = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 6, &data, &size, nil, 0) == 0 else { return (0, 0) }
+        data.withUnsafeBytes { raw in
+            var at = 0
+            while at + MemoryLayout<if_msghdr>.size <= size {
+                let head = raw.loadUnaligned(fromByteOffset: at, as: if_msghdr.self)
+                guard head.ifm_msglen > 0 else { break }
+                if Int32(head.ifm_type) == RTM_IFINFO2, at + MemoryLayout<if_msghdr2>.size <= size {
+                    let m = raw.loadUnaligned(fromByteOffset: at, as: if_msghdr2.self)
+                    var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
+                    if if_indextoname(UInt32(m.ifm_index), &name) != nil, String(cString: name).hasPrefix("en") { down += Double(m.ifm_data.ifi_ibytes); up += Double(m.ifm_data.ifi_obytes) }
+                }
+                at += Int(head.ifm_msglen)
+            }
+        }
+        return (down, up)
+    }
     static func ticks() -> [Double] {
         var info = host_cpu_load_info(), count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info>.stride / MemoryLayout<integer_t>.stride)
         let ok = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &count) } }

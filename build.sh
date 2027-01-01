@@ -4,7 +4,7 @@
 # ad hoc with the hardened runtime. Run it again after a cmux update or a change to the source.
 # It deletes nothing: the previous app is moved to a temporary folder.
 set -eu
-ACCESS=see  # reads titles and agent status in cmux; no chat or terminal text, no changes
+ACCESS=control  # opens previews in the pane beside it and renames sessions and workspaces, each from a click
 DIR=$(cd "$(dirname "$0")" && pwd)
 NAME=InfoWindow
 CMUX=${CMUX:-${CMUX_TUI_CLI:-cmux}}
@@ -33,6 +33,8 @@ WORK=$(mktemp -d)
 STAGE=$WORK/new/$NAME.app
 mkdir -p "$STAGE/Contents/MacOS" "$WORK/old"
 cp "$BIN" "$STAGE/Contents/MacOS/$NAME"
+mkdir -p "$STAGE/Contents/Resources/viewers"
+cp "$DIR"/Viewers/dist/*.js "$STAGE/Contents/Resources/viewers/"
 cat > "$STAGE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

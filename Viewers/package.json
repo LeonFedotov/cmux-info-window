@@ -1,0 +1,20 @@
+{
+  "name": "info-window-viewers",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "build": "esbuild src/table.js src/data.js src/model.js src/drawing.js --bundle --minify --format=iife --legal-comments=eof --loader:.css=text --metafile=node_modules/meta.json --outdir=dist && node licences.mjs"
+  },
+  "dependencies": {
+    "bson": "8.0.0",
+    "dxf-viewer": "1.0.51",
+    "papaparse": "5.7.2",
+    "tabulator-tables": "6.7.1",
+    "three": "0.188.0",
+    "vanilla-jsoneditor": "3.13.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

@@ -155,6 +155,7 @@ import Testing
     let homes = Tree.homes(list, places: places, shown: shown)
     #expect(homes == ["lead": "k1", "child": "k1", "moved": "k2", "gone": ""])
     let rows = Tree.grouped(list, places: places, homes: homes, closed: [], finished: []) { _ in true }
+    #expect(places.map(\.ref) == ["ws_1", "ws_2"])
     #expect(rows.map(\.id) == ["place/k1", "lead", "child", "place/k2", "moved", "place/", "gone"])
     #expect(Tree.grouped(list, places: places, homes: homes, closed: ["place/k1"], finished: []) { _ in true }.map(\.id).prefix(2) == ["place/k1", "place/k2"])
 }
@@ -206,4 +207,27 @@ import Testing
 @Test func repliesReadAsWords() {
     #expect(Rules.prose("Done.\n```html\n<style>a{b:c}</style><h4>What &amp; why</h4>\n<p>Two <b>parts</b></p>\n```\nEnd") == "Done.\nWhat & why\nTwo parts\nEnd")
     #expect(Rules.prose("```swift\nlet a = 1\n```") == "let a = 1")
+}
+
+@Test func filesASessionMade() throws {
+    let folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString).path
+    try FileManager.default.createDirectory(atPath: folder + "/out", withIntermediateDirectories: true)
+    try "x".write(toFile: folder + "/out/render.png", atomically: true, encoding: .utf8); try "a,b".write(toFile: folder + "/old.csv", atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.modificationDate: Date() - 9999, .creationDate: Date() - 9999], ofItemAtPath: folder + "/old.csv")
+    var e = Entry(id: "1", kind: .tool, command: "blender -o out/render.png && cat old.csv missing.stl", at: Date() - 1); e.end = Date()
+    #expect(MadeFile.made([e], chat: "c", folder: folder).map(\.name) == ["render.png"])
+    #expect(MadeFile.kind("a.3MF") == .model && MadeFile.kind("a.unknown") == nil)
+}
+@Test func theSunStandsWhereItShould() throws {
+    let noon = Date(timeIntervalSince1970: 1_798_799_310) // 1 January 2027, 10:28 UTC: solar noon in Athens, where 90 - latitude - 23 = 29 degrees
+    let day = Sun.position(noon, latitude: 37.98, longitude: 23.73), night = Sun.position(noon + 43_200, latitude: 37.98, longitude: 23.73)
+    #expect(abs(day.height - 29) < 0.5 && abs(day.heading - 180) < 1.5 && night.height < -60)
+    let city = try #require(Spot.guess("Europe/Athens", table: "GR\t+3758+02343\tEurope/Athens"))
+    #expect(city.name == "Athens" && abs(city.latitude - 37.97) < 0.01 && abs(city.longitude - 23.72) < 0.01)
+}
+@Test func theStoryAndTheUnits() {
+    var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "Europe/Athens")!
+    var f = Story.Facts(); f.place = "Athens"; f.sun = (28.4, 140); f.working = ["Sync", "Tests"]; f.waiting = ["Sensor"]; f.commands = 1200; f.logs = 1; f.cpu = 34.2; f.memory = "24 GB of 64 GB"
+    #expect(Story.tell(now: Date(timeIntervalSince1970: 1_798_790_340), f, calendar: c) == "It is 9:59 in the morning on Friday, 1 January 2027. You are in Athens. The sun is up, 28 degrees above the horizon in the south-east, so it is bright outside. 2 agents are working, on “Sync” and “Tests”. “Sensor” is waiting for you. They ran 1,200 commands in this period, and one is running now. The processor is 34% busy and 24 GB of 64 GB of memory is in use.")
+    #expect([512.0, 1536, 5_368_709_120].map(Rules.bytes) == ["512 B", "1.5 KB", "5.0 GB"])
 }

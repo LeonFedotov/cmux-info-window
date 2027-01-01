@@ -57,7 +57,6 @@ struct SessionCard: View {
                 Spacer(minLength: 4)
                 if let link = agent?.link.flatMap(URL.init(string:)) { Pill(title: sub == nil ? "Open chat" : "Open its chat", strong: true) { model.open(link) } }
                 else if let chat { Pill(title: copied ? "Copied" : "Copy resume command", strong: true) { model.copy("cmux acp chats open \(chat.id)"); copied = true } }
-                Button { model.select(nil) } label: { Image(systemName: "xmark").font(look.font(0.9, .semibold)).foregroundStyle(look.ink2).frame(width: look.u * 1.8, height: look.u * 1.8).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel("Close session").keyboardShortcut(.cancelAction)
             }
             Flow(spacing: look.u * 1.4, line: look.u * 0.5) {
                 ForEach(facts) { f in
@@ -96,7 +95,6 @@ struct PlaceCard: View {
             HStack(spacing: look.u * 0.6) {
                 Image(systemName: "rectangle.stack").font(look.font(1.2)).foregroundStyle(look.ink2)
                 Text(model.place(id)?.name ?? "Workspace").font(look.font(1.2, .semibold)).lineLimit(1); Spacer(minLength: 4)
-                Button { model.select(nil) } label: { Image(systemName: "xmark").font(look.font(0.9, .semibold)).foregroundStyle(look.ink2).frame(width: look.u * 1.8, height: look.u * 1.8).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel("Close workspace").keyboardShortcut(.cancelAction)
             }
             Flow(spacing: look.u * 1.4, line: look.u * 0.5) {
                 fact("Agents", "\(agents.count), \(agents.filter { $0.state == .working }.count) working")

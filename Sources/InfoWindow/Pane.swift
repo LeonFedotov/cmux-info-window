@@ -10,37 +10,35 @@ struct RootView: View {
             let u = min(28, max(12, g.size.width / 125)), look = Look(dark: scheme == .dark, u: u), wide = g.size.width >= 1200 && g.size.height >= 700
             Group {
                 if wide {
-                    let room = g.size.height - u * 12.6, width = g.size.width - u * 4.4, chosen = model.choice != nil, several = (model.scope?.count ?? 0) > 2
-                    VStack(spacing: u) {
-                        Header(model: model, tiles: true).frame(height: u * 4.8)
-                        StripBar(model: model, wide: true).frame(height: u * 3.4)
+                    let room = g.size.height - u * 13.4, width = g.size.width - u * 2.4, chosen = model.choice != nil, several = (model.scope?.count ?? 0) > 2
+                    VStack(spacing: 0) {
+                        VStack(spacing: u * 0.8) {
+                            if model.tells { StoryHeader(model: model).frame(height: u * 5) } else { Header(model: model, tiles: true).frame(height: u * 5) }
+                            StripBar(model: model, wide: true).frame(height: u * 3.4)
+                        }.padding(.horizontal, u * 1.2).padding(.top, u).padding(.bottom, u * 0.7)
+                            .background(look.surface.shadow(.drop(color: .black.opacity(look.dark ? 0.7 : 0.2), radius: u * 0.8, y: u * 0.25))).zIndex(1)
                         if model.page == .motion {
-                            HStack(spacing: u) {
-                                MotionView(model: model)
-                                if chosen { SessionCard(model: model).frame(width: width * 0.34) }
-                            }
+                            HStack(spacing: u) { MotionView(model: model); if chosen { SessionCard(model: model).frame(width: width * 0.34) } }.padding(u * 1.2)
                         } else {
-                            HStack(spacing: u) {
-                                VStack(spacing: u) { AgentsCard(model: model).frame(height: (room - u) * 0.56); LogsCard(model: model, wide: true) }.frame(width: width * 0.4)
-                                VStack(spacing: u) {
-                                    if chosen {
-                                        SessionCard(model: model)
-                                        ZoomCard(model: model).frame(height: max(u * 8.5, (room - u * 2) * (several ? 0.3 : 0.18)))
-                                        ColumnsCard(model: model).frame(height: max(u * 9, (room - u * 2) * 0.2))
-                                    } else {
-                                        ZoomCard(model: model).frame(height: (room - u * 2) * 0.4)
-                                        TimelineCard(model: model).frame(height: (room - u * 2) * 0.33)
+                            ScrollView(.horizontal) {
+                                HStack(alignment: .top, spacing: u * 1.1) {
+                                    VStack(spacing: u) { AgentsCard(model: model).frame(height: (room - u) * 0.6); LogsCard(model: model, wide: true) }.frame(width: max(u * 40, width * 0.38))
+                                    if chosen { SessionCard(model: model).frame(width: max(u * 36, width * 0.34)) }
+                                    VStack(spacing: u) {
+                                        ZoomCard(model: model).frame(height: (room - u * 2) * (chosen && !several ? 0.3 : 0.4))
+                                        TimelineCard(model: model).frame(height: (room - u * 2) * (chosen && !several ? 0.25 : 0.33))
                                         ColumnsCard(model: model)
-                                    }
-                                }.frame(width: width * 0.4)
-                                VStack(spacing: u) {
-                                    UsageCard(model: model).frame(height: (room - u * 2) * 0.34)
-                                    PullsCard(model: model).frame(height: (room - u * 2) * 0.3)
-                                    ToolsCard(model: model)
-                                }
-                            }
+                                    }.frame(width: max(u * 42, width * 0.39))
+                                    FilesCard(model: model).frame(width: max(u * 20, width * 0.2))
+                                    VStack(spacing: u) {
+                                        UsageCard(model: model).frame(height: (room - u * 2) * 0.34)
+                                        PullsCard(model: model).frame(height: (room - u * 2) * 0.3)
+                                        ToolsCard(model: model)
+                                    }.frame(width: max(u * 20, width * 0.2))
+                                }.frame(height: room).padding(.horizontal, u * 1.2).padding(.top, u * 1.1).padding(.bottom, u * 1.3)
+                            }.scrollClipDisabled()
                         }
-                    }.padding(u * 1.2)
+                    }
                 } else {
                     ScrollView { VStack(spacing: u) {
                         Header(model: model, tiles: false)
@@ -57,13 +55,15 @@ struct RootView: View {
                             ColumnsCard(model: model).frame(height: u * 15)
                             UsageCard(model: model).frame(height: u * 20)
                             PullsCard(model: model).frame(height: u * 18)
+                            FilesCard(model: model).frame(height: u * 24)
                             ToolsCard(model: model).frame(height: u * 22)
                         }
                     }.padding(u) }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .overlay(alignment: .topLeading) { if let tip = model.tip { TipView(tip: tip, room: g.size) } }
+            .overlay(alignment: .topLeading) { if let peek = model.peek { PeekView(file: peek.file, at: peek.at, room: g.size) } else if let tip = model.tip { TipView(tip: tip, room: g.size) } }
+            .overlay(alignment: .bottom) { if let note = model.notice { Text(note).padding(.horizontal, u).padding(.vertical, u * 0.5).background(look.surface, in: Capsule()).overlay(Capsule().strokeBorder(look.edge)).shadow(radius: u * 0.6).padding(.bottom, u * 1.5) } }
             .coordinateSpace(name: "root").foregroundStyle(look.ink).font(look.font()).environment(\.look, look)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -100,17 +100,40 @@ struct Header: View {
                 Text(line).foregroundStyle(look.ink2).lineLimit(2)
             }.frame(maxWidth: .infinity, alignment: .leading).layoutPriority(1)
             if tiles {
-                HStack(spacing: look.u * 2) {
+                HStack(spacing: look.u * 1.6) {
                     Tile(label: "Log lines a minute", value: number(\.lines).map { Rules.compact(Int($0)) }, values: values(\.lines), top: nil)
-                    Tile(label: "Processor", value: number(\.cpu).map { "\(Int($0))%" }, values: values(\.cpu), top: 100)
-                    Tile(label: "Memory pressure", value: number(\.memory).map { "\(Int($0))%" }, values: values(\.memory), top: 100)
+                    if model.period.isLive, !model.cores.isEmpty { Cores(busy: model.cores, all: model.samples.last?.cpu ?? 0) } else { Tile(label: "Processor", value: number(\.cpu).map { "\(Int($0))%" }, values: values(\.cpu), top: 100) }
+                    if model.period.isLive, model.ram.used > 0 {
+                        Tile(label: "Memory of \(Rules.bytes(model.ram.all))", value: Rules.bytes(model.ram.used), values: values(\.memory), top: 100)
+                        Tile(label: "Network, a second", value: Rules.bytes((model.net.last?.down ?? 0) + (model.net.last?.up ?? 0)), values: model.net.map { $0.down + $0.up }, top: nil)
+                            .hint(model) { _ in "In \(Rules.bytes(model.net.last?.down ?? 0)) a second\nOut \(Rules.bytes(model.net.last?.up ?? 0)) a second" }
+                    } else { Tile(label: "Memory pressure", value: number(\.memory).map { "\(Int($0))%" }, values: values(\.memory), top: 100) }
                 }.fixedSize(horizontal: true, vertical: false)
             }
             VStack(alignment: .trailing, spacing: 2) {
                 Text(model.now, format: clock).font(look.font(2.2, .semibold)).monospacedDigit()
-                Text(model.now, format: .dateTime.weekday(.wide).day().month(.wide)).foregroundStyle(look.ink2)
-            }.lineLimit(1).fixedSize()
+                Text(model.now, format: .dateTime.weekday(.wide).day().month(.wide))
+            }.lineLimit(1).fixedSize().padding(.leading, look.u * 5).padding(.trailing, look.u * 0.9).padding(.vertical, look.u * 0.25).sky(model, look)
         }
+    }
+}
+/// One bar for each core.
+struct Cores: View {
+    @Environment(\.look) var look
+    var busy: [Double], all: Double
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Processor, \(busy.count) cores").font(look.font(0.9)).foregroundStyle(look.ink2)
+            Text("\(Int(all))%").font(look.font(1.5, .semibold)).frame(height: look.u * 1.8)
+            Canvas { c, size in
+                let slot = size.width / CGFloat(busy.count), w = max(1.5, slot - 2)
+                for (i, v) in busy.enumerated() {
+                    let x = CGFloat(i) * slot, h = max(1.5, size.height * CGFloat(v / 100))
+                    c.fill(Path(roundedRect: CGRect(x: x, y: 0, width: w, height: size.height), cornerRadius: 1.5), with: .color(look.hover))
+                    c.fill(Path(roundedRect: CGRect(x: x, y: size.height - h, width: w, height: h), cornerRadius: 1.5), with: .color(v > 90 ? look.critical : v > 70 ? look.warning : look.accent))
+                }
+            }.frame(height: look.u * 1.3).accessibilityLabel("Use of each core: " + busy.map { "\(Int($0))%" }.joined(separator: ", "))
+        }.lineLimit(1).frame(width: max(look.u * 8.4, CGFloat(busy.count) * look.u * 0.62), alignment: .leading)
     }
 }
 struct Tile: View {
@@ -161,7 +184,7 @@ struct Brush: ViewModifier {
                 .overlay(alignment: .topLeading) {
                     if let (a, b) = drag { Rectangle().fill(look.accent.opacity(0.18)).overlay(alignment: .leading) { Rectangle().fill(look.accent).frame(width: 1) }.overlay(alignment: .trailing) { Rectangle().fill(look.accent).frame(width: 1) }.frame(width: max(1, abs(b - a))).offset(x: min(a, b)).allowsHitTesting(false) }
                 }
-                .background(GeometryReader { p in Color.clear.preference(key: OriginKey.self, value: p.frame(in: .named("root")).origin) }).onPreferenceChange(OriginKey.self) { origin = $0 }
+                .background(GeometryReader { p in Color.clear.onChange(of: p.frame(in: .named("root")).origin, initial: true) { origin = $1 } })
                 .gesture(DragGesture(minimumDistance: 5).onChanged { v in
                     let a = min(max(v.startLocation.x, left), left + width), b = min(max(v.location.x, left), left + width)
                     drag = (a, b)
@@ -189,6 +212,7 @@ struct StripBar: View {
         layout {
             HStack(spacing: 2) {
                 Toggling(title: "Overview", on: Binding(get: { model.page == .overview }, set: { _ in model.page = .overview }))
+                Toggling(title: "In words", on: $model.tells)
                 Toggling(title: "Motion", on: Binding(get: { model.page == .motion }, set: { _ in model.page = .motion }))
                 Rectangle().fill(look.axis).frame(width: 1, height: look.u * 1.2).padding(.horizontal, look.u * 0.5)
                 ForEach(Self.lengths, id: \.0) { name, length in

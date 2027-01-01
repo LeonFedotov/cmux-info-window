@@ -20,6 +20,8 @@ draw past-dark 1600 980 dark from=111600 to=86400 &
 draw past-light 1600 980 from=111600 to=86400 &
 draw workspace-dark 1600 980 dark "place=Notes app" &
 draw workspace-light 1600 980 "place=Notes app" &
+draw words-dark 1800 1080 dark tell &
+draw words-light 1800 1080 tell &
 draw narrow-dark 480 900 dark &
 draw narrow-light 480 900 &
 wait

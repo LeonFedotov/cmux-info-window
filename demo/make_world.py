@@ -10,9 +10,11 @@ README come from the app's own reading, and none of anyone's real work is in the
 import json
 import os
 import random
+import struct
 import subprocess
 import sys
 import time
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -233,6 +235,24 @@ cat "$(cd "$(dirname "$0")" && pwd)/data/pulls-$(basename "$4").json"
 """)
     gh.chmod(0o755)
 
+    # Files it made, and the command that made them.
+    made = NOW - 420
+    def dot(x, y):
+        return bytes([40 + x // 2, 120 + y // 3, 210]) if (x // 24 + y // 24) % 2 else bytes([235, 240, 250])
+    raw = b"".join(b"\0" + b"".join(dot(x, y) for x in range(320)) for y in range(200))
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    files = {
+        "merge-diagram.png": b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 320, 200, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""),
+        "sync-timings.csv": b"edits,milliseconds\n" + b"".join(f"{n * 10},{n * 3 + 4}\n".encode() for n in range(1, 60)), "conflicts.json": b'{"kept": 41, "dropped": 0}', "stand.stl": b"\0" * 84, "walkthrough.mp4": b"\0" * 4_200_000, "release-notes.md": b"# 2.3\n\nEdits made offline are kept.\n"}
+    (lead.folder / "out").mkdir(exist_ok=True)
+    for name, body in files.items():
+        (lead.folder / "out" / name).write_bytes(body)
+        os.utime(lead.folder / "out" / name, (made, made))
+    with lead.path.open("a") as f:
+        f.write(line({"type": "assistant", "timestamp": iso(made - 20), "message": {"model": lead.model, "id": "msg_files", "role": "assistant", "content": [{"type": "tool_use", "id": "call_files", "name": "Bash", "input": {"command": "node tools/report.mjs --out out", "description": "Write the sync report"}}], "usage": {"output_tokens": 900}}}))
+        f.write(line({"type": "user", "timestamp": iso(made + 5), "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call_files", "content": "".join(f"wrote out/{n}\n" for n in files)}]}}))
+
     # A command that is running now, in the kind of file a running command writes to.
     call = {"type": "call-started", "timestamp": iso(NOW), "toolUseId": "call_live", "name": "Bash", "input": {"command": "npm test", "description": "Run the full test suite"}}
     with lead.path.open("a") as f:
@@ -252,6 +272,7 @@ cat "$(cd "$(dirname "$0")" && pwd)/data/pulls-$(basename "$4").json"
     store = HOME / "Library/Application Support/InfoWindow"
     store.mkdir(parents=True, exist_ok=True)
     (store / "samples.csv").write_text("".join(rows))
+    (store / "place.json").write_text(json.dumps({"name": "Athens", "latitude": 37.98, "longitude": 23.73}))
 
     stub = WORLD / "cmux"
     stub.write_text('''#!/bin/sh

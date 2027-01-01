@@ -35,7 +35,8 @@ struct Card<Content: View>: View {
         VStack(alignment: .leading, spacing: look.u * 0.7) { content }
             .padding(look.u).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(look.surface, in: RoundedRectangle(cornerRadius: look.u * 0.8))
-            .overlay(RoundedRectangle(cornerRadius: look.u * 0.8).strokeBorder(look.edge))
+            .overlay(RoundedRectangle(cornerRadius: look.u * 0.8).strokeBorder(LinearGradient(colors: [(look.dark ? Color.white : .white).opacity(look.dark ? 0.22 : 0.9), look.edge], startPoint: .top, endPoint: .bottom)))
+            .compositingGroup().shadow(color: .black.opacity(look.dark ? 0.55 : 0.14), radius: look.u * 0.7, y: look.u * 0.35).shadow(color: .black.opacity(look.dark ? 0.35 : 0.07), radius: 1.5, y: 1)
     }
 }
 struct Heading: View {
@@ -78,13 +79,13 @@ extension View {
 }
 struct Hint: ViewModifier {
     let model: Model, text: (CGPoint) -> String?
+    @State private var local = CGPoint.zero
     func body(content: Content) -> some View {
-        content.background(GeometryReader { g in Color.clear.preference(key: OriginKey.self, value: g.frame(in: .named("root")).origin) }).onPreferenceChange(OriginKey.self) { origin = $0 }
-            .onContinuousHover { phase in
-                if case let .active(p) = phase, let t = text(p) { model.set(\.tip, Tip(text: t, at: CGPoint(x: origin.x + p.x, y: origin.y + p.y))) } else { model.set(\.tip, nil) }
+        content.onContinuousHover(coordinateSpace: .local) { if case let .active(p) = $0 { local = p } }
+            .onContinuousHover(coordinateSpace: .named("root")) { phase in
+                if case let .active(p) = phase, let t = text(local) { model.set(\.tip, Tip(text: t, at: p)) } else { model.set(\.tip, nil) }
             }
     }
-    @State private var origin = CGPoint.zero
 }
 struct OriginKey: PreferenceKey { static let defaultValue = CGPoint.zero; static func reduce(value: inout CGPoint, nextValue: () -> CGPoint) { value = nextValue() } }
 

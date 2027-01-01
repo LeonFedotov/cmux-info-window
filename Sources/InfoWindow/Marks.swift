@@ -22,7 +22,7 @@ enum Mark {
     }
     @MainActor private static var own: [String: NSImage?] = [:]
     @MainActor static func image(_ id: String, dark: Bool) -> NSImage? {
-        let key = dark ? "\(id)-dark" : id, folder = NSHomeDirectory() + "/Library/Application Support/InfoWindow/marks/"
+        let key = dark ? "\(id)-dark" : id, folder = Here.home + "/Library/Application Support/InfoWindow/marks/"
         if let had = own[key] { return had }
         let image = id.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" } ? [key, id].lazy.compactMap { NSImage(contentsOfFile: "\(folder)\($0).svg") }.first : nil
         own[key] = .some(image)

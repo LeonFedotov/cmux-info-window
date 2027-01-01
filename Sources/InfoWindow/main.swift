@@ -6,6 +6,11 @@ import SwiftUI
 
 MainActor.assumeIsolated {
     let arguments = CommandLine.arguments
+    if let i = arguments.firstIndex(of: "--page"), arguments.count > i + 1 { // the page a file would open in, for checking a viewer
+        let path = arguments[i + 1], size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int ?? 0
+        Task { print(await Viewer.page(for: MadeFile(id: path, kind: .data, size: size, at: Date(), chats: []))?.path ?? "none"); exit(0) }
+        RunLoop.main.run()
+    }
     // A picture of the view, for checking a build outside cmux (demo/picture.sh uses it):
     // --render FILE WIDTH HEIGHT [dark] [history] [scale=2] [select=WORD] [from=SECONDS to=SECONDS] [home=DIR temp=DIR] CMUX
     if let i = arguments.firstIndex(of: "--render"), arguments.count > i + 4 {
@@ -40,6 +45,7 @@ MainActor.assumeIsolated {
 
 @MainActor func render(to path: String, size: NSSize, dark: Bool, cmux: String) -> Never {
     func option(_ name: String) -> String? { CommandLine.arguments.first { $0.hasPrefix(name + "=") }.map { String($0.dropFirst(name.count + 1)) } }
+    Here.home = option("home") ?? Here.home
     let model = Model(home: option("home") ?? NSHomeDirectory(), temp: option("temp") ?? "/private/tmp")
     let app = NSApplication.shared, started = ProcessInfo.processInfo.systemUptime
     app.setActivationPolicy(.prohibited)
@@ -52,7 +58,7 @@ MainActor.assumeIsolated {
         return out
     }
     if let gh = option("gh") { model.gh = gh }
-    model.showsHistory = CommandLine.arguments.contains("history")
+    if CommandLine.arguments.contains("tell") { model.tells = true } else { model.tells = false }
     if CommandLine.arguments.contains("motion") { model.page = .motion }
     DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
         if let from = option("from").flatMap(Double.init) { model.show(option("to").flatMap(Double.init).map { .fixed(Date() - from, Date() - $0) } ?? .live(from)) }

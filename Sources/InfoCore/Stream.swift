@@ -10,6 +10,8 @@ public struct Entry: Identifiable, Equatable, Sendable {
     public var sort = ""
     /// The tool's own name, and which skill it loaded when it is the one that loads skills.
     public var tool = "", detail = ""
+    /// The file it wrote, when it is a tool that writes one.
+    public var file = ""
     public init(id: String, kind: Kind, title: String = "", text: String = "", command: String = "", output: String = "", status: String = "", at: Date? = nil) {
         self.id = id; self.kind = kind; self.title = title; self.text = text; self.command = command; self.output = output; self.status = status; self.at = at
     }
@@ -145,6 +147,7 @@ public enum Transcript {
                     tools[b["id"] as? String ?? id] = entries.count
                     entries.append(Entry(id: b["id"] as? String ?? id, kind: .tool, title: Self.name(Rules.line(about), input?["command"] as? String ?? ""), command: String(Rules.mask(input?["command"] as? String ?? "").prefix(4000)), status: "in_progress", at: at))
                     entries[entries.count - 1].sort = Beat.sort(tool: name); entries[entries.count - 1].tool = name; entries[entries.count - 1].detail = input?["skill"] as? String ?? ""
+                    if entries[entries.count - 1].sort == "edit" { entries[entries.count - 1].file = input?["file_path"] as? String ?? "" }
                 case "tool_result":
                     if let j = tools[b["tool_use_id"] as? String ?? ""] { entries[j].output = output(text(b["content"])); entries[j].status = b["is_error"] as? Bool == true ? "failed" : "completed"; entries[j].end = at }
                 default: break
