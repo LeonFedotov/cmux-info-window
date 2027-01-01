@@ -161,7 +161,15 @@ enum Page { case overview, motion }
 
     // MARK: Doing things in cmux, each from a click
 
+    var isPreview: () -> Bool = { false }
     private func say(_ text: String) { notice = text; Task { try? await Task.sleep(for: .seconds(6)); if notice == text { notice = nil } } }
+    /// Opening beside and renaming need more than reading. cmux asks the person, once, on a card of its own.
+    var mayAct: () async -> Bool = { true }
+    private func allowed(_ what: String) async -> Bool {
+        say("cmux may ask you to allow this, on a card at the top right of its window.")
+        if await mayAct() { notice = nil; return true }
+        say("\(what) needs “control” access, and cmux did not get a yes. Click again to be asked again."); return false
+    }
     private func run(_ arguments: [String]) async -> String? {
         guard let source else { return nil }
         do { return try await source(arguments) } catch { say("cmux did not do that: \(error.localizedDescription)"); return nil }
@@ -170,15 +178,18 @@ enum Page { case overview, motion }
         renaming = nil
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name != a.title else { return }
-        names[a.agent] = name; UserDefaults.standard.set(names, forKey: "names") // the title shows here even where the tool keeps its own
-        agents = named(agents)
-        Task { _ = await run(["acp", "session", "rename", a.id, name]) }
+        Task {
+            guard await allowed("Renaming") else { return }
+            names[a.agent] = name; UserDefaults.standard.set(names, forKey: "names") // the title shows here even where the tool keeps its own
+            agents = named(agents)
+            _ = await run(["acp", "session", "rename", a.id, name])
+        }
     }
     func rename(_ p: Place, to name: String) {
         renaming = nil
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name != p.name, !p.ref.isEmpty else { return }
-        Task { if await run(["workspace", p.ref, "rename", name]) != nil, let i = places.firstIndex(where: { $0.id == p.id }) { places[i].name = name } }
+        Task { if await allowed("Renaming"), await run(["workspace", p.ref, "rename", name]) != nil, let i = places.firstIndex(where: { $0.id == p.id }) { places[i].name = name } }
     }
     private var names = UserDefaults.standard.dictionary(forKey: "names") as? [String: String] ?? [:]
     private func named(_ list: [Agent]) -> [Agent] { list.map { a in var a = a; if let n = names[a.agent] { a.title = n }; return a } }
@@ -187,10 +198,11 @@ enum Page { case overview, motion }
     func preview(_ file: MadeFile) {
         peek = nil
         Task {
+            guard await allowed("Opening a file beside this pane") else { return }
             // cmux's browser tab shows pictures, video, sound, PDF and pages by itself.
             let plain = [.image, .video, .audio, .page].contains(file.kind) || file.name.lowercased().hasSuffix(".pdf")
             let page = plain ? URL(fileURLWithPath: file.id) : await Viewer.page(for: file)
-            guard let pane = await sidePane() else { return say("The preview could not open beside this pane. cmux may need to allow it: choose Use This Build.") }
+            guard let pane = await sidePane() else { return say("cmux did not open a pane beside this one.") }
             if let page { _ = await run(["tab", "create", "browser", "--pane", pane, "--url", page.absoluteString, "--name", file.name]) }
             else { _ = await run(["file", "open", "--target", pane, "--path", file.id]) }
             if let spare { self.spare = nil; _ = await run(["tab", spare, "close"]) }
@@ -385,7 +397,7 @@ enum Page { case overview, motion }
                     } catch is SourceRefused { basic = true }
                 }
                 if let got = Parse.statuses(Data(try await source(["agent", "list", "--json"]).utf8), now: Date()) { self.show(got, []) }
-            } catch { self.set(\.problem, "Can't read your agents: \(error.localizedDescription)") }
+            } catch { self.set(\.problem, self.isPreview() ? "This is a new build. Click Use This Build above to let it show your agents." : "Can't read your agents: \(error.localizedDescription)") }
         }
         every({ self.git.isEmpty ? 2 : 15 }) {
             var found: [String: Git] = [:]

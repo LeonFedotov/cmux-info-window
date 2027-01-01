@@ -125,7 +125,7 @@ flowchart LR
 ```
 
 - **Your work stays on your Mac.** The one thing the app asks the network is the state of pull requests, through your own signed-in `gh` command, for the repositories your agents work in. Without `gh` it asks nothing. (`build.sh` fetches the SDK.)
-- **It asks cmux for the `control` level.** That level could type into terminals. The app uses it only from your own clicks: to open a preview beside itself, and to rename a session or workspace. To use the app without those, set `ACCESS=see` in `build.sh`.
+- **It can ask cmux for the `control` level.** That level could type into terminals. The app uses it only from your own clicks: to open a preview beside itself, and to rename a session or workspace. Everything else works with `see`. If it has only that, it asks for more the first time you click one of those, on cmux's own card. To use the app without those, set `ACCESS=see` in `build.sh`.
 - **It does read your chats.** That is how it names commands and shows past ones, so treat the pane like the chats themselves, above all on a shared screen.
 - **It hides what looks like a password, key or token** in logs. That is a guard, not a guarantee.
 - **It writes one file of its own**, `~/Library/Application Support/InfoWindow/samples.csv`: processor, memory and log rate for 30 days. Nothing else on a Mac keeps those.

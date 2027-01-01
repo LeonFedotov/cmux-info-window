@@ -33,6 +33,8 @@ MainActor.assumeIsolated {
     }
     model.copy = { NSPasteboard.general.clearContents(); NSPasteboard.general.setString($0, forType: .string) }
     model.keepsSamples = true
+    model.isPreview = { helper.cmux.blocked == "preview" }
+    model.mayAct = { if helper.cmux.access >= .control { return true }; return await helper.cmux.requestAccess(.control) >= .control }
     var connected = false
     @MainActor func update() {
         guard connected else { return model.stop() }
